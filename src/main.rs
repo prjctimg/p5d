@@ -30,8 +30,33 @@ use tokio::{
 };
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 
+struct ConsoleBuf {
+    q: VecDeque<Value>,
+    max: usize,
+}
+impl ConsoleBuf {
+    fn new(max: usize) -> Self {
+        Self {
+            q: VecDeque::new(),
+            max,
+        }
+    }
+    fn push(&mut self, v: Value) {
+        if self.q.len() == self.max {
+            self.q.pop_front();
+        }
+        self.q.push_back(v);
+    }
+    fn drain(&mut self) -> Vec<Value> {
+        self.q.drain(..).collect()
+    }
+    fn len(&self) -> usize {
+        self.q.len()
+    }
+}
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 static COLOR: AtomicBool = AtomicBool::new(false);
+static CONSOLE: std::sync::OnceLock<Arc<Mutex<ConsoleBuf>>> = std::sync::OnceLock::new();
 
 fn verbose() -> bool {
     VERBOSE.load(Ordering::Relaxed)
@@ -41,29 +66,49 @@ fn color() -> bool {
     COLOR.load(Ordering::Relaxed)
 }
 
+fn push_console(level: &str, msg: &str) {
+    if let Some(c) = CONSOLE.get() {
+        if let Ok(mut b) = c.try_lock() {
+            b.push(json!({
+                "type": "console",
+                "level": level,
+                "message": msg,
+                "source": "p5d",
+                "timestamp": now_iso(),
+                "stack": []
+            }));
+        }
+    }
+}
+
 fn vlog(emoji: &str, label: &str, msg: &str) {
     println!("{} {:<7} {}", emoji, label, msg);
 }
 
 fn log_info(msg: &str) {
     vlog("ℹ️ ", "info", msg);
+    push_console("info", msg);
 }
 
 fn log_ok(msg: &str) {
     vlog("✅", "ok", msg);
+    push_console("info", msg);
 }
 
 fn log_warn(msg: &str) {
     vlog("⚠️ ", "warn", msg);
+    push_console("warn", msg);
 }
 
 fn log_error(msg: &str) {
     vlog("❌", "error", msg);
+    push_console("error", msg);
 }
 
 fn log_debug(msg: &str) {
     if verbose() {
         vlog("🔍", "debug", msg);
+        push_console("debug", msg);
     }
 }
 
@@ -228,30 +273,6 @@ fn print_browser_log(level: &str, msg: &str) {
     );
 }
 
-struct ConsoleBuf {
-    q: VecDeque<Value>,
-    max: usize,
-}
-impl ConsoleBuf {
-    fn new(max: usize) -> Self {
-        Self {
-            q: VecDeque::new(),
-            max,
-        }
-    }
-    fn push(&mut self, v: Value) {
-        if self.q.len() == self.max {
-            self.q.pop_front();
-        }
-        self.q.push_back(v);
-    }
-    fn drain(&mut self) -> Vec<Value> {
-        self.q.drain(..).collect()
-    }
-    fn len(&self) -> usize {
-        self.q.len()
-    }
-}
 
 async fn try_bind(start: u16) -> Option<(TcpListener, u16)> {
     for off in 0..10 {
@@ -2444,6 +2465,7 @@ async fn main() {
         dir: dir.clone(),
         cfg: Arc::new(RwLock::new(cfg.clone())),
     });
+    let _ = CONSOLE.set(app.console.clone());
     // Ensure essential sketch files/types exist so the sketch and IntelliSense can work.
     ensure_sketch_essentials(&dir).await;
     if cfg.lr_enabled {
