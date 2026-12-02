@@ -31,24 +31,35 @@ use tokio::{
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 
 struct ConsoleBuf {
-    q: VecDeque<Value>,
+    q: VecDeque<(u64, Value)>,
     max: usize,
+    seq: u64,
 }
 impl ConsoleBuf {
     fn new(max: usize) -> Self {
-        Self {
-            q: VecDeque::new(),
-            max,
-        }
+        Self { q: VecDeque::new(), max, seq: 0 }
     }
     fn push(&mut self, v: Value) {
+        self.seq += 1;
+        let id = self.seq;
         if self.q.len() == self.max {
             self.q.pop_front();
         }
-        self.q.push_back(v);
+        self.q.push_back((id, v));
+    }
+    fn since(&self, last: u64) -> (Vec<Value>, u64) {
+        let mut out = Vec::new();
+        let mut latest = last;
+        for (id, v) in &self.q {
+            if *id > last {
+                out.push(v.clone());
+                if *id > latest { latest = *id; }
+            }
+        }
+        (out, latest)
     }
     fn drain(&mut self) -> Vec<Value> {
-        self.q.drain(..).collect()
+        self.q.drain(..).map(|(_, v)| v).collect()
     }
     fn len(&self) -> usize {
         self.q.len()
@@ -1823,41 +1834,26 @@ async fn console_log(State(app): State<Arc<App>>, body: bytes::Bytes) -> Respons
     }
 }
 async fn console_stream(State(app): State<Arc<App>>) -> Response {
-    let s = stream(
-        (app, 15i32, 15i32, 300i32, 0i32),
-        |(app, base, mut cur, max, mut hb)| async move {
-            loop {
-                let logs = { app.console.lock().await.drain() };
+    let s = stream((app, 0u64), |(app, last)| async move {
+        loop {
+            let (logs, next) = { app.console.lock().await.since(last) };
+            if !logs.is_empty() {
                 let mut out = String::new();
-                if !logs.is_empty() {
-                    cur = base;
-                    hb = 0;
-                    for e in logs {
-                        out.push_str(&format!(
-                            "{}\n",
-                            format_log(
-                                e.get("level").and_then(|v| v.as_str()).unwrap_or("log"),
-                                e.get("message").and_then(|v| v.as_str()).unwrap_or(""),
-                                e.get("source")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("browser")
-                            )
-                        ));
-                    }
+                for e in logs {
+                    out.push_str(&format!(
+                        "{}\n",
+                        format_log(
+                            e.get("level").and_then(|v| v.as_str()).unwrap_or("log"),
+                            e.get("message").and_then(|v| v.as_str()).unwrap_or(""),
+                            e.get("source").and_then(|v| v.as_str()).unwrap_or("browser")
+                        )
+                    ));
                 }
-                hb += 1;
-                if hb >= cur {
-                    hb = 0;
-                    out.push_str(": heartbeat\n\n");
-                    cur = (cur * 2).min(max);
-                }
-                if !out.is_empty() {
-                    return Some((Ok(bytes::Bytes::from(out)), (app, base, cur, max, hb)));
-                }
-                sleep(Duration::from_secs(1)).await;
+                return Some((Ok(bytes::Bytes::from(out)), (app, next)));
             }
-        },
-    );
+            sleep(Duration::from_secs(1)).await;
+        }
+    });
     Response::builder()
         .status(200)
         .header("Content-Type", "text/plain; charset=utf-8")
@@ -1869,7 +1865,7 @@ async fn console_stream(State(app): State<Arc<App>>) -> Response {
         .unwrap()
 }
 async fn cdp_stream_h(State(app): State<Arc<App>>) -> Response {
-    let s = stream((app, 0i32), |(app, mut hb)| async move {
+    let s = stream((app, 0i32, 0u64), |(app, mut hb, last)| async move {
         loop {
             let connected = app
                 .cdp
@@ -1878,6 +1874,7 @@ async fn cdp_stream_h(State(app): State<Arc<App>>) -> Response {
                 .as_ref()
                 .map(|c| c.connected)
                 .unwrap_or(false);
+            let (logs, next) = { app.console.lock().await.since(last) };
             if connected {
                 let evs = {
                     app.cdp
@@ -1887,7 +1884,7 @@ async fn cdp_stream_h(State(app): State<Arc<App>>) -> Response {
                         .map(|c| c.drain())
                         .unwrap_or_default()
                 };
-                if !evs.is_empty() {
+                if !evs.is_empty() || !logs.is_empty() {
                     let mut out = String::new();
                     for (t, mut d) in evs {
                         if let Some(o) = d.as_object_mut() {
@@ -1898,37 +1895,38 @@ async fn cdp_stream_h(State(app): State<Arc<App>>) -> Response {
                         out.push_str(&d.to_string());
                         out.push('\n');
                     }
-                    return Some((Ok(bytes::Bytes::from(out)), (app, 0)));
-                }
-                hb += 1;
-                if hb >= 15 {
-                    return Some((Ok(bytes::Bytes::from("{\"type\":\"hb\"}\n")), (app, 0)));
-                }
-            } else {
-                let logs = { app.console.lock().await.drain() };
-                if !logs.is_empty() {
-                    let mut out = String::new();
                     for mut e in logs {
-                        if e.get("stack").is_none() {
-                            e["stack"] = json!([]);
-                        }
+                        if e.get("stack").is_none() { e["stack"] = json!([]); }
                         e["type"] = json!("console");
                         out.push_str(&e.to_string());
                         out.push('\n');
                     }
-                    return Some((Ok(bytes::Bytes::from(out)), (app, 0)));
+                    return Some((Ok(bytes::Bytes::from(out)), (app, 0, next)));
+                }
+                hb += 1;
+                if hb >= 15 {
+                    return Some((Ok(bytes::Bytes::from("{\"type\":\"hb\"}\n")), (app, 0, next)));
+                }
+            } else {
+                if !logs.is_empty() {
+                    let mut out = String::new();
+                    for mut e in logs {
+                        if e.get("stack").is_none() { e["stack"] = json!([]); }
+                        e["type"] = json!("console");
+                        out.push_str(&e.to_string());
+                        out.push('\n');
+                    }
+                    return Some((Ok(bytes::Bytes::from(out)), (app, 0, next)));
                 }
                 if hb == 0 {
                     return Some((
-                        Ok(bytes::Bytes::from(
-                            "{\"type\":\"status\",\"state\":\"disconnected\"}\n",
-                        )),
-                        (app, 1),
+                        Ok(bytes::Bytes::from("{\"type\":\"status\",\"state\":\"disconnected\"}\n")),
+                        (app, 1, next),
                     ));
                 }
                 hb += 1;
                 if hb >= 15 {
-                    return Some((Ok(bytes::Bytes::from("{\"type\":\"hb\"}\n")), (app, 0)));
+                    return Some((Ok(bytes::Bytes::from("{\"type\":\"hb\"}\n")), (app, 0, next)));
                 }
             }
             sleep(Duration::from_secs(1)).await;
@@ -2449,11 +2447,6 @@ async fn main() {
     } else {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     };
-    println!("🌸 p5d    A friendly daemon for reloading and debugging your sketches");
-    if cfg.verbose {
-        log_info("verbose logging enabled");
-    }
-    log_debug(&format!("serving directory: {}", dir.display()));
     let proot = plugin_root();
     let app = Arc::new(App {
         lr_port: Arc::new(RwLock::new(cfg.lr_port)),
@@ -2466,6 +2459,12 @@ async fn main() {
         cfg: Arc::new(RwLock::new(cfg.clone())),
     });
     let _ = CONSOLE.set(app.console.clone());
+    println!("🌸 p5d    A friendly daemon for reloading and debugging your sketches");
+    push_console("info", "p5d - A friendly daemon for reloading and debugging your sketches");
+    if cfg.verbose {
+        log_info("verbose logging enabled");
+    }
+    log_debug(&format!("serving directory: {}", dir.display()));
     // Ensure essential sketch files/types exist so the sketch and IntelliSense can work.
     ensure_sketch_essentials(&dir).await;
     if cfg.lr_enabled {
