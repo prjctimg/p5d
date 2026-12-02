@@ -156,6 +156,10 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Cfg {
     let mut a = args.into_iter();
     while let Some(x) = a.next() {
         match x.as_str() {
+            "--version" | "-V" => {
+                println!("{}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             "--dir" | "--watch-dir" => {
                 if let Some(v) = a.next() {
                     c.dir = Some(PathBuf::from(v));
