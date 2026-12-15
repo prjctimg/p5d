@@ -42,21 +42,26 @@ p5d init [name]
 
 Commands:
 
-- `init [name]` - create/initialize a sketchspace folder (creates `p5.json`, `sketch.js`, `tsconfig.json`, and type definitions)
+- `init [name]` - create/initialize a sketchspace folder (creates `p5.json`,
+  `sketch.js`, `tsconfig.json`, and type definitions)
 
 Options:
 
 - `[port]` - server port (default: `8000`)
-- `--dir, --watch-dir <path>` - sketch directory to serve (default: current directory)
+- `--dir, --watch-dir <path>` - sketch directory to serve (default: current
+  directory)
 - `--host <addr>` - bind address (default: `127.0.0.1`)
 - `--lr-port <port>` - live reload WebSocket port (default: `12002`)
 - `--lr-debounce <ms>` - live reload debounce in milliseconds (default: `300`)
-- `--lr-extensions <exts>` - comma-separated file extensions to watch (default: `.js,.css,.html,.json`)
-- `--lr-exclude <names>` - comma-separated directory/file names to exclude (default: `.git,node_modules,dist,build`)
+- `--lr-extensions <exts>` - comma-separated file extensions to watch (default:
+  `.js,.css,.html,.json`)
+- `--lr-exclude <names>` - comma-separated directory/file names to exclude
+  (default: `.git,node_modules,dist,build`)
 - `--lr-disabled` - disable live reload
 - `--cdp-port <port>` - Chrome DevTools Protocol port (default: `9222`)
 - `--verbose, --debug, -v` - enable verbose logging
-- `--timestamps / --no-timestamps` - show or hide timestamps in printed logs (default: hidden)
+- `--timestamps / --no-timestamps` - show or hide timestamps in printed logs
+  (default: hidden)
 - `--color / --no-color` - force or disable colored output
 - `-h, --help` - show help
 - `-V, --version` - show version
@@ -73,7 +78,8 @@ p5d 8080 --dir ./my-sketch --cdp-port 9222
 
 - `GET /api/health` - server health
 - `POST /api/console/log` - ingest browser console logs
-- `GET /api/console/stream` - stream formatted console logs (text/plain, heartbeat)
+- `GET /api/console/stream` - stream formatted console logs (text/plain,
+  heartbeat)
 - `GET /api/cdp/status` - CDP connection status
 - `POST /api/cdp/connect` - connect to Chrome DevTools Protocol
 - `DELETE /api/cdp/connect` - disconnect CDP
@@ -104,7 +110,8 @@ p5d 8080 --dir ./my-sketch --cdp-port 9222
 3. Stream logs from `/api/console/stream` or `/api/cdp/stream`
 4. Use `/api/cdp/*` endpoints for debug tooling
 
-Example: [p5.nvim](https://github.com/prjctimg/p5.nvim) is a Neovim integration built on top of `p5d`.
+[p5.nvim](https://github.com/prjctimg/p5.nvim) is a Neovim integration built on
+top of `p5d`.
 
 ## License
 
