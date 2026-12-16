@@ -1,8 +1,11 @@
 # p5d
 
-![](image.png)
+<p align='center'>
 
-<p align='center'><figcaption>p5d running on the left with the preview in <a href='https://terminal-browser.com'>terminal-browser</a></figcaption></p>
+<img src='image.png'/>
+
+<blockquote>p5d running on the left with the preview in <a href='https://terminal-browser.com'>terminal-browser</a></blockquote>
+</p>
 
 A friendly, editor-agnostic dev server and debugger daemon for p5.js
 sketchspaces.
