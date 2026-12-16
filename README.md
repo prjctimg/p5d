@@ -1,6 +1,8 @@
 # p5d
 
-![p5d running on the left with the preview in [terminal-browser](https://terminal-browser.com)](image.png)
+![](image.png)
+
+<p align='center'>p5d running on the left with the preview in [terminal-browser](https://terminal-browser.com)</p>
 
 A friendly, editor-agnostic dev server and debugger daemon for p5.js
 sketchspaces.
@@ -72,7 +74,8 @@ p5d 8080 --dir ./my-sketch --cdp-port 9222
 
 ### HTTP API
 
-`p5d` exposes an HTTP API that allows other clients to access browser devtools data.
+`p5d` exposes an HTTP API that allows other clients to access browser devtools
+data.
 
 Stream console logs:
 
@@ -120,15 +123,19 @@ curl http://127.0.0.1:8000/api/health
 
 ## Editor integrations
 
-`p5d` has no editor-specific logic. Any client with access to the shell can integrate with it.
+`p5d` has no editor-specific logic. Any client with access to the shell can
+integrate with it.
 
 [p5.nvim](https://github.com/prjctimg/p5.nvim) is a Neovim integration built on
 top of `p5d` and the first PoC client for it.
 
-> [!note]
-> Support for other editor plugins for `p5.js` is the long term goal, reducing the loc to maintain since the basic features are included in the daemon by default.
+> [!note] Support for other editor plugins for `p5.js` is the long term goal,
+> reducing the loc to maintain since the basic features are included in the
+> daemon by default.
 >
-> Hoping to see other community integrations with Emacs, Vim, Helix, `flow-control`, [VSCode](https://marketplace.visualstudio.com/items?itemName=samplavigne.p5-vscode).
+> Hoping to see other community integrations with Emacs, Vim, Helix,
+> `flow-control`,
+> [VSCode](https://marketplace.visualstudio.com/items?itemName=samplavigne.p5-vscode).
 
 ## License
 
