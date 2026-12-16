@@ -2,7 +2,7 @@
 
 ![](image.png)
 
-<p align='center'><blockquote>p5d running on the left with the preview in [terminal-browser](https://terminal-browser.com)</blockquote></p>
+<p align='center'><figcaption>p5d running on the left with the preview in <a href='https://terminal-browser.com'>terminal-browser</a></figcaption></p>
 
 A friendly, editor-agnostic dev server and debugger daemon for p5.js
 sketchspaces.
