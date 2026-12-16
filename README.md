@@ -129,12 +129,13 @@ curl http://127.0.0.1:8000/api/health
 `p5d` has no editor-specific logic. Any client with access to the shell can
 integrate with it.
 
-[p5.nvim](https://github.com/prjctimg/p5.nvim) is a Neovim integration built on
-top of `p5d` and the first PoC client for it.
+See [p5.nvim](https://github.com/prjctimg/p5.nvim) to see `p5d` in action.
 
-> [!note] Support for other editor plugins for `p5.js` is the long term goal,
-> reducing the loc to maintain since the basic features are included in the
-> daemon by default.
+> [!note]
+>
+> Support for other editor plugins for `p5.js` is the long term goal, reducing
+> the loc to maintain since the basic features are included in the daemon by
+> default.
 >
 > Hoping to see other community integrations with Emacs, Vim, Helix,
 > `flow-control`,
