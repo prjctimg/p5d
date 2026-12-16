@@ -1,6 +1,6 @@
 # p5d
 
-![](image.png)
+![p5d running on the left with the preview in [terminal-browser](https://terminal-browser.com)](image.png)
 
 A friendly, editor-agnostic dev server and debugger daemon for p5.js
 sketchspaces.
@@ -10,9 +10,9 @@ changed. All browser logs are streamed back to `stdout` allowing the user to see
 pretty printed logs. A few CDP proxy endpoints for debugging are available for
 other clients to use too.
 
-When run inside an existing sketchspace (a directory containing `p5.json` or
+When ran inside an existing sketchspace (a directory containing `p5.json` or
 `sketch.js`), `p5d` ensures the usual support files (types, tsconfig, asset
-loader) are present. To scaffold a new sketchspace explicitly, use `p5d init`.
+loader) are present.
 
 ## Install
 
@@ -22,11 +22,7 @@ The easiest way is to use the pipe to shell script:
 curl -fsSL https://raw.githubusercontent.com/prjctimg/p5d/main/install.sh | bash
 ```
 
-### Prebuilt binaries
-
-Download a release archive from GitHub Releases and place `p5d` on your `PATH`.
-
-### Build from source
+Or grab a release archive from GitHub Releases and place `p5d` on your `PATH`.
 
 ```sh
 cargo build --release
@@ -45,7 +41,7 @@ Commands:
 - `init [name]` - create/initialize a sketchspace folder (creates `p5.json`,
   `sketch.js`, `tsconfig.json`, and type definitions)
 
-Options:
+### Options
 
 - `[port]` - server port (default: `8000`)
 - `--dir, --watch-dir <path>` - sketch directory to serve (default: current
@@ -60,13 +56,13 @@ Options:
 - `--lr-disabled` - disable live reload
 - `--cdp-port <port>` - Chrome DevTools Protocol port (default: `9222`)
 - `--verbose, --debug, -v` - enable verbose logging
-- `--timestamps / --no-timestamps` - show or hide timestamps in printed logs
+- `--timestamps, --no-timestamps` - show or hide timestamps in printed logs
   (default: hidden)
 - `--color / --no-color` - force or disable colored output
 - `-h, --help` - show help
 - `-V, --version` - show version
 
-Examples:
+Here's a simple example:
 
 ```sh
 p5d init my-sketch
@@ -74,44 +70,65 @@ p5d 8000 --dir ./my-sketch
 p5d 8080 --dir ./my-sketch --cdp-port 9222
 ```
 
-## HTTP API
+### HTTP API
 
-- `GET /api/health` - server health
-- `POST /api/console/log` - ingest browser console logs
-- `GET /api/console/stream` - stream formatted console logs (text/plain,
-  heartbeat)
-- `GET /api/cdp/status` - CDP connection status
-- `POST /api/cdp/connect` - connect to Chrome DevTools Protocol
-- `DELETE /api/cdp/connect` - disconnect CDP
-- `GET /api/cdp/stream` - NDJSON CDP event stream
-- `POST /api/cdp/evaluate` - evaluate JavaScript in the browser context
-- `POST /api/cdp/properties` - inspect runtime object properties
-- `GET /api/cdp/debug/state` - current debugger state
-- `GET /api/cdp/debug/stack` - current paused stack
-- `POST /api/cdp/debug/break` - set a breakpoint
-- `POST /api/cdp/debug/remove` - remove a breakpoint
-- `GET /api/cdp/debug/breakpoints` - list breakpoints
-- `POST /api/cdp/debug/continue` - resume execution
-- `POST /api/cdp/debug/pause` - pause execution
-- `POST /api/cdp/debug/pauseExceptions` - configure pause-on-exceptions behavior
-- `POST /api/cdp/debug/step` - step over
-- `POST /api/cdp/debug/stepIn` - step into
-- `POST /api/cdp/debug/stepOut` - step out
-- `DELETE /api/cdp/network` - clear captured network entries
-- `POST /api/cdp/page/reload` - reload the page
-- `GET /api/cdp/page/screenshot` - capture a screenshot
+`p5d` exposes an HTTP API that allows other clients to access browser devtools data.
+
+Stream console logs:
+
+```sh
+curl -N http://127.0.0.1:8000/api/console/stream
+```
+
+Check server health:
+
+```sh
+curl http://127.0.0.1:8000/api/health
+```
+
+#### GET
+
+- `/api/console/stream` - stream formatted console logs (text/plain, heartbeat)
+- `/api/cdp/debug/breakpoints` - list breakpoints
+- `/api/cdp/debug/state` - current debugger state
+- `/api/cdp/debug/stack` - current paused stack
+- `/api/cdp/status` - CDP connection status
+- `/api/cdp/stream` - NDJSON CDP event stream
+- `/api/cdp/page/screenshot` - capture a screenshot
+- `/api/health` - server health
+
+#### POST
+
+- `/api/console/log` - ingest browser console logs
+- `/api/cdp/connect` - connect to Chrome DevTools Protocol
+- `/api/cdp/evaluate` - evaluate JavaScript in the browser context
+- `/api/cdp/properties` - inspect runtime object properties
+- `/api/cdp/debug/break` - set a breakpoint
+- `/api/cdp/debug/remove` - remove a breakpoint
+- `/api/cdp/debug/continue` - resume execution
+- `/api/cdp/debug/pause` - pause execution
+- `/api/cdp/debug/pauseExceptions` - configure pause-on-exceptions behavior
+- `/api/cdp/debug/step` - step over
+- `/api/cdp/debug/stepIn` - step into
+- `/api/cdp/debug/stepOut` - step out
+- `/api/cdp/page/reload` - reload the page
+
+#### DELETE
+
+- `/api/cdp/network` - clear captured network entries
+- `/api/cdp/connect` - disconnect CDP
 
 ## Editor integrations
 
-`p5d` is protocol-first and has no editor-specific logic. Any editor can:
-
-1. Start `p5d --dir <sketch> <port>`
-2. Open `http://localhost:<port>`
-3. Stream logs from `/api/console/stream` or `/api/cdp/stream`
-4. Use `/api/cdp/*` endpoints for debug tooling
+`p5d` has no editor-specific logic. Any client with access to the shell can integrate with it.
 
 [p5.nvim](https://github.com/prjctimg/p5.nvim) is a Neovim integration built on
-top of `p5d`.
+top of `p5d` and the first PoC client for it.
+
+> [!note]
+> Support for other editor plugins for `p5.js` is the long term goal, reducing the loc to maintain since the basic features are included in the daemon by default.
+>
+> Hoping to see other community integrations with Emacs, Vim, Helix, `flow-control`, [VSCode](https://marketplace.visualstudio.com/items?itemName=samplavigne.p5-vscode).
 
 ## License
 
