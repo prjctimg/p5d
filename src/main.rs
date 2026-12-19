@@ -756,13 +756,16 @@ async fn cdp_msg(app: Arc<App>, d: Value) {
                     .and_then(|v| v.get("callFrames"))
                     .and_then(|v| v.as_array()),
             );
-            let mut g = app.cdp.lock().await;
-            if let Some(c) = g.as_mut() {
-                c.emit(
-                    "console",
-                    json!({"level":level,"message":msg,"timestamp":now_ts(),"stack":stack}),
-                );
-            }
+            let entry = json!({
+                "type": "console",
+                "level": level,
+                "message": msg,
+                "source": "browser",
+                "timestamp": now_iso(),
+                "stack": stack
+            });
+            let mut b = app.console.lock().await;
+            b.push(entry);
         }
         "Runtime.exceptionThrown" => {
             let ed = p.get("exceptionDetails").cloned().unwrap_or(json!({}));
@@ -779,13 +782,16 @@ async fn cdp_msg(app: Arc<App>, d: Value) {
                     .and_then(|v| v.get("callFrames"))
                     .and_then(|v| v.as_array()),
             );
-            let mut g = app.cdp.lock().await;
-            if let Some(c) = g.as_mut() {
-                c.emit(
-                    "console",
-                    json!({"level":"error","message":msg,"timestamp":now_ts(),"stack":stack}),
-                );
-            }
+            let entry = json!({
+                "type": "console",
+                "level": "error",
+                "message": msg,
+                "source": "browser",
+                "timestamp": now_iso(),
+                "stack": stack
+            });
+            let mut b = app.console.lock().await;
+            b.push(entry);
         }
         "Network.requestWillBeSent" => {
             let id = p
@@ -2011,12 +2017,24 @@ where
 async fn console_log(State(app): State<Arc<App>>, body: bytes::Bytes) -> Response {
     match serde_json::from_slice::<Value>(&body) {
         Ok(mut v) => {
+            // When CDP is connected, browser console is captured via the CDP
+            // Runtime domain and pushed to the console buffer there. Skipping
+            // injected /api/console/log ingestion avoids duplicate entries.
+            if cdp_connected(&app).await {
+                return jok(json!({"status":"received","skipped":"cdp_connected"}));
+            }
             let mut b = app.console.lock().await;
             if v.get("type").and_then(|x| x.as_str()) == Some("console_batch") {
                 if let Some(logs) = v.get_mut("logs").and_then(|x| x.as_array_mut()) {
                     for e in logs.iter_mut() {
                         if e.get("timestamp").is_none() {
                             e["timestamp"] = json!(now_iso());
+                        }
+                        if e.get("source").is_none() {
+                            e["source"] = json!("browser");
+                        }
+                        if e.get("type").is_none() {
+                            e["type"] = json!("console");
                         }
                         let level = e.get("level").and_then(|x| x.as_str()).unwrap_or("log");
                         let msg = e.get("message").and_then(|x| x.as_str()).unwrap_or("");
@@ -2027,6 +2045,12 @@ async fn console_log(State(app): State<Arc<App>>, body: bytes::Bytes) -> Respons
             } else {
                 if v.get("timestamp").is_none() {
                     v["timestamp"] = json!(now_iso());
+                }
+                if v.get("source").is_none() {
+                    v["source"] = json!("browser");
+                }
+                if v.get("type").is_none() {
+                    v["type"] = json!("console");
                 }
                 let level = v.get("level").and_then(|x| x.as_str()).unwrap_or("log");
                 let msg = v.get("message").and_then(|x| x.as_str()).unwrap_or("");
