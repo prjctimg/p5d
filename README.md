@@ -30,9 +30,11 @@ curl -fsSL https://raw.githubusercontent.com/prjctimg/p5d/main/install.sh | bash
 Or grab a release archive from GitHub Releases and place `p5d` on your `PATH`.
 
 ```sh
-cargo build --release
-# binary at target/release/p5d
+blood build --release -o p5d
+# binary at ./p5d
 ```
+
+Requires [Blood](https://blood-lang.org) 0.0.24+ and Clang 16+.
 
 ## Usage
 

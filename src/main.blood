@@ -1,0 +1,2370 @@
+namespace p5d
+
+// ── version / defaults ─────────────────────────────────────────────────────
+
+fn version() -> str { "0.1.5" }
+
+fn default_sketch_js() -> str {
+    "function setup() {\n  createCanvas(400, 400);\n}\n\nfunction draw() {\n  background(220);\n  circle(mouseX, mouseY, 50);\n}\n"
+}
+
+fn default_tsconfig_json() -> str {
+    "{\n  \"compilerOptions\": {\n    \"target\": \"ES2022\",\n    \"module\": \"ESNext\",\n    \"lib\": [\"DOM\", \"ES2022\"],\n    \"strict\": true,\n    \"allowJs\": true,\n    \"checkJs\": true,\n    \"moduleResolution\": \"bundler\",\n    \"allowSyntheticDefaultImports\": true,\n    \"esModuleInterop\": true,\n    \"skipLibCheck\": true,\n    \"forceConsistentCasingInFileNames\": true\n  },\n  \"include\": [\n    \"**/*.ts\",\n    \"**/*.js\",\n    \"assets/types/**/*.d.ts\"\n  ],\n  \"exclude\": [\n    \"node_modules\",\n    \"dist\",\n    \"build\"\n  ]\n}\n"
+}
+
+fn libs_loader_js() -> str {
+    r#"// @ts-nocheck
+// Auto-generated - reads libraries from p5.json at runtime
+(function() {
+  function loadLibs() {
+    fetch('p5.json')
+      .then(function(response) { return response.json(); })
+      .then(function(config) {
+        var libsObj = config.libs || {};
+        var libs = Object.keys(libsObj);
+        return loadLibsSequential(libs, 0);
+      })
+      .catch(function(err) {
+        console.warn('Could not load p5.json:', err);
+      });
+  }
+
+  function loadLibsSequential(libs, index) {
+    if (index >= libs.length) return Promise.resolve();
+
+    var lib = libs[index];
+    if (lib === 'p5' || lib === 'p5.sound') {
+      return loadLibsSequential(libs, index + 1);
+    }
+
+    return new Promise(function(resolve) {
+      var script = document.createElement('script');
+      script.src = 'assets/libs/' + lib + '.js';
+      script.onload = function() {
+        console.log('Loaded: ' + lib);
+        resolve();
+      };
+      script.onerror = function() {
+        console.warn('Failed to load: ' + lib);
+        resolve();
+      };
+      document.head.appendChild(script);
+    }).then(function() {
+      return loadLibsSequential(libs, index + 1);
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', loadLibs);
+  } else {
+    loadLibs();
+  }
+})();
+"#
+}
+
+fn default_p5_json() -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("version", "")
+    w.field_str("mode", "global")
+    w.field_object("libs") { mut w => () }
+    w.field_array("includes") { mut w =>
+        w.str("sketch.js")
+    }
+    w.end_object()
+    "${w.finish()}\n"
+}
+
+// ── small helpers ──────────────────────────────────────────────────────────
+
+fn now_iso() -> str needs { std.sys.Clock } {
+    std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+}
+
+fn now_hms() -> str needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    let t = std.time.Timestamp { ns: ns }
+    let dt = std.time.utc(t)
+    let out = ""
+    std.time.push_time(mut out, dt.time)
+    out
+}
+
+fn starts_with(s: str, prefix: str) -> bool { s.starts_with(prefix) }
+
+fn ends_with(s: str, suffix: str) -> bool { s.ends_with(suffix) }
+
+fn contains_str(s: str, needle: str) -> bool { s.contains(needle) }
+
+fn trim_ascii(s: str) -> str { s.trim() }
+
+fn is_space_byte(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 13 }
+
+fn byte_at(s: str, i: u64) -> u8 { s.byte(i) }
+
+fn last_index_of_char(s: str, ch: u8) -> Option<u64> {
+    let found: Option<u64> = .None
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == ch { found = .Some(i) }
+        i += 1
+    }
+    found
+}
+
+fn slice_str(s: str, start: u64, end: u64) -> str {
+    if start >= end || start >= s.len() { return "" }
+    let e = if end > s.len() { s.len() } else { end }
+    s[start..e].clone()
+}
+
+fn str_from(start: str, idx: u64) -> str {
+    if idx >= start.len() { "" } else { start[idx..].clone() }
+}
+
+fn str_to(s: str, idx: u64) -> str {
+    if idx == 0 { "" } else if idx >= s.len() { s.clone() } else { s[..idx].clone() }
+}
+
+fn path_join(base: str, rel: str) -> str {
+    if base.len() == 0 { return rel.clone() }
+    if rel.len() == 0 { return base.clone() }
+    let b = base.clone()
+    if b.byte(b.len() - 1) == 47u8 { return "${b}${rel}" }
+    "${b}/${rel}"
+}
+
+fn basename(path: str) -> str {
+    match last_index_of_char(path, 47u8) {
+        .Some(i) => str_from(path, i + 1),
+        .None => path.clone(),
+    }
+}
+
+fn ext_of(path: str) -> str {
+    let name = basename(path)
+    let dot = last_index_of_char(name, 46u8)
+    match dot {
+        .Some(i) => str_from(name, i + 1),
+        .None => "",
+    }
+}
+
+fn mime_for(path: str) -> str {
+    let ext = ext_of(path)
+    if ext == "html" { "text/html" }
+    else if ext == "js" { "text/javascript" }
+    else if ext == "css" { "text/css" }
+    else if ext == "json" { "application/json" }
+    else if ext == "png" { "image/png" }
+    else if ext == "jpg" || ext == "jpeg" { "image/jpeg" }
+    else if ext == "gif" { "image/gif" }
+    else if ext == "svg" { "image/svg+xml" }
+    else if ext == "ico" { "image/x-icon" }
+    else if ext == "woff" { "application/font-woff" }
+    else if ext == "woff2" { "font/woff2" }
+    else if ext == "ttf" { "application/font-ttf" }
+    else { "application/octet-stream" }
+}
+
+fn has_prefix_bytes(s: str, prefix: str) -> bool {
+    s.starts_with(prefix)
+}
+
+fn u64_to_str(n: u64) -> str {
+    let out = ""
+    std.text.push_u64(mut out, n)
+    out
+}
+
+fn i64_to_str(n: i64) -> str {
+    let out = ""
+    std.text.push_i64(mut out, n)
+    out
+}
+
+fn f64_to_str(x: f64) -> str {
+    std.text.show(x)
+}
+
+// ── JSON helpers ───────────────────────────────────────────────────────────
+
+fn jstr(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(f) => f.as_str() ?? "",
+        .None => "",
+    }
+}
+
+fn jf64(v: std.json.Value, key: str) -> f64 {
+    match v.get_view(key) {
+        .Some(f) => f.as_f64() ?? 0.0,
+        .None => 0.0,
+    }
+}
+
+fn jbool(v: std.json.Value, key: str, def: bool) -> bool {
+    match v.get_view(key) {
+        .Some(f) => f.as_bool() ?? def,
+        .None => def,
+    }
+}
+
+fn jget(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) {
+        .Some(f) => f.to_owned(),
+        .None => .Null,
+    }
+}
+
+fn jobj_empty() -> std.json.Value {
+    std.json.object().finish()
+}
+
+fn jset(move v: std.json.Value, move key: str, move value: std.json.Value) -> std.json.Value {
+    match move v {
+        .Object { keys, values } => {
+            let ks = keys
+            let vs = values
+            let i: u64 = 0
+            let replaced = false
+            while i < ks.len() {
+                if ks[i] == key {
+                    vs[i] = value
+                    return .Object { keys: ks, values: vs }
+                }
+                i += 1
+            }
+            ks.push(key)
+            vs.push(value)
+            .Object { keys: ks, values: vs }
+        },
+        other => other,
+    }
+}
+
+fn jarr(move items: Vec<std.json.Value>) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    let i: u64 = 0
+    while i < items.len() {
+        out.push(items[i].clone())
+        i += 1
+    }
+    .List { items: move out }
+}
+
+fn console_entry_json(level: str, msg: str, source: str, ts: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", .Str { value: "console" })
+    o.push("level", .Str { value: level.clone() })
+    o.push("message", .Str { value: msg.clone() })
+    o.push("source", .Str { value: source.clone() })
+    o.push("timestamp", .Str { value: ts.clone() })
+    let stack: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    o.push("stack", .List { items: move stack })
+    o.finish()
+}
+
+fn log_line_json(level: str, msg: str, src: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("level", level)
+    w.field_str("message", msg)
+    w.field_str("source", src)
+    w.end_object()
+    w.finish()
+}
+
+// ── config ─────────────────────────────────────────────────────────────────
+
+@derive(std.Eq)
+struct Cfg {
+    host: str,
+    port: u16,
+    dir: Option<str>,
+    lr_enabled: bool,
+    lr_port: u16,
+    lr_debounce_ms: u64,
+    lr_ext: Vec<str>,
+    lr_ex: Vec<str>,
+    cdp_port: u16,
+    verbose: bool,
+    timestamps: bool,
+}
+
+fn default_cfg() -> Cfg {
+    Cfg {
+        host: "127.0.0.1",
+        port: 8000u16,
+        dir: .None,
+        lr_enabled: true,
+        lr_port: 12002u16,
+        lr_debounce_ms: 300,
+        lr_ext: [".js", ".css", ".html", ".json"],
+        lr_ex: [".git", "node_modules", "dist", "build"],
+        cdp_port: 9222u16,
+        verbose: false,
+        timestamps: false,
+    }
+}
+
+// ── console buffer / logs ──────────────────────────────────────────────────
+
+struct ConsoleLine {
+    seq: u64,
+    text: str,
+}
+
+struct P5State {
+    cfg: Cfg,
+    dir: str,
+    backup_dir: str,
+    inj_console: str,
+    inj_lr: str,
+    console: Vec<ConsoleLine>,
+    console_max: u64,
+    console_seq: u64,
+    reload_seq: u64,
+    cdp_connected: bool,
+    cdp_page_url: str,
+    cdp_ws_url: str,
+}
+
+fn state_new(move cfg: Cfg, move dir: str, move backup_dir: str) -> P5State {
+    P5State {
+        cfg: cfg,
+        dir: dir,
+        backup_dir: backup_dir,
+        inj_console: asset_console_js(),
+        inj_lr: asset_livereload_js(),
+        console: [],
+        console_max: 1000,
+        console_seq: 0,
+        reload_seq: 0,
+        cdp_connected: false,
+        cdp_page_url: "",
+        cdp_ws_url: "",
+    }
+}
+
+fn console_push(mut st: P5State, move line: str) {
+    st.console_seq += 1
+    let seq = st.console_seq
+    st.console.push(ConsoleLine { seq: seq, text: line })
+    while st.console.len() > st.console_max {
+        // drop oldest
+        let fresh: Vec<ConsoleLine> = []
+        let i: u64 = 1
+        while i < st.console.len() {
+            fresh.push(st.console[i].clone())
+            i += 1
+        }
+        st.console = fresh
+    }
+}
+
+fn console_since(st: P5State, last: u64) -> (str, u64) {
+    let out = ""
+    let latest = last
+    let i: u64 = 0
+    while i < st.console.len() {
+        let e = st.console[i].clone()
+        if e.seq > last {
+            out.push(e.text)
+            out.push("\n")
+            if e.seq > latest { latest = e.seq }
+        }
+        i += 1
+    }
+    (out, latest)
+}
+
+// ── HTTP helpers (manual server) ───────────────────────────────────────────
+
+fn http_status_text(code: u16) -> str {
+    if code == 200u16 { "OK" }
+    else if code == 204u16 { "No Content" }
+    else if code == 400u16 { "Bad Request" }
+    else if code == 403u16 { "Forbidden" }
+    else if code == 404u16 { "Not Found" }
+    else if code == 405u16 { "Method Not Allowed" }
+    else if code == 500u16 { "Internal Server Error" }
+    else if code == 503u16 { "Service Unavailable" }
+    else { "OK" }
+}
+
+fn http_write_response(fd: std.os.Fd, status: u16, content_type: str, body: [u8], extra_headers: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let reason = http_status_text(status)
+    let head = "HTTP/1.1 ${status} ${reason}\r\nContent-Type: ${content_type}\r\nContent-Length: ${body.len()}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n${extra_headers}\r\n"
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(head)
+    out.push_bytes(body)
+    std.sys.Net.send(fd, out.view_of())?
+}
+
+fn http_write_text(fd: std.os.Fd, status: u16, content_type: str, body: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    http_write_response(fd, status, content_type, std.bytes.of_str(body), "")?
+}
+
+fn http_write_json(fd: std.os.Fd, status: u16, body: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    http_write_text(fd, status, "application/json", body)?
+}
+
+fn http_write_empty(fd: std.os.Fd, status: u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let reason = http_status_text(status)
+    let head = "HTTP/1.1 ${status} ${reason}\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+    std.sys.Net.send(fd, std.bytes.of_str(head))?
+}
+
+fn http_write_cors_preflight(fd: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let head = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With\r\nAccess-Control-Max-Age: 86400\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    std.sys.Net.send(fd, std.bytes.of_str(head))?
+}
+
+fn http_write_not_found(fd: std.os.Fd, msg: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    http_write_text(fd, 404u16, "text/plain; charset=utf-8", msg)?
+}
+
+fn http_write_bad(fd: std.os.Fd, msg: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    http_write_text(fd, 400u16, "text/plain; charset=utf-8", msg)?
+}
+
+fn find_bytes(hay: [u8], needle: [u8]) -> Option<u64> {
+    if needle.len() == 0 { return .Some(0) }
+    if hay.len() < needle.len() { return .None }
+    let i: u64 = 0
+    let limit = hay.len() - needle.len() + 1
+    while i < limit {
+        let ok = true
+        let j: u64 = 0
+        while j < needle.len() {
+            if hay[i + j] != needle[j] { ok = false; break }
+            j += 1
+        }
+        if ok { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn bytes_to_string_lossy(bytes: [u8]) -> str {
+    std.text.from_utf8_lossy(bytes)
+}
+
+fn ascii_lower(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            // push lowercase by rebuilding string; easiest is to use char-like append via slice
+            // append as one-byte string
+            let ch = (b + 32u8).to_u32()
+            // no direct char push; build via from_utf8 on single byte
+            let one: Vec<u8> = [b + 32u8]
+            out.push(std.text.from_utf8_lossy(one.view_of()))
+        } else {
+            let one: Vec<u8> = [b]
+            out.push(std.text.from_utf8_lossy(one.view_of()))
+        }
+        i += 1
+    }
+    out
+}
+
+struct HttpReq {
+    method: str,
+    path: str,
+    headers: Map<str, str>,
+    body: Vec<u8>,
+}
+
+fn header_get(req: HttpReq, name: str) -> str {
+    let key = ascii_lower(name)
+    match req.headers.get_view(key) {
+        .Some(v) => v.to_owned(),
+        .None => "",
+    }
+}
+
+fn parse_http_request(raw: [u8]) -> Option<HttpReq> {
+    let sep = find_bytes(raw, [13u8, 10u8, 13u8, 10u8])
+    let head_end = match sep {
+        .Some(i) => i,
+        .None => return .None,
+    }
+    let head = bytes_to_string_lossy(raw[..head_end])
+    let lines: Vec<str> = head.split("\r\n")
+    if lines.len() == 0 { return .None }
+    let req_line = lines[0].clone()
+    let parts: Vec<str> = req_line.split(" ")
+    if parts.len() < 2 { return .None }
+    let method = parts[0].clone()
+    let path = parts[1].clone()
+    let headers: Map<str, str> = std.Map.new()
+    let i: u64 = 1
+    while i < lines.len() {
+        let line = lines[i].clone()
+        let colon = last_index_of_char(line, 58u8)
+        match colon {
+            .Some(c) => {
+                let name = ascii_lower(line[..c].clone().trim())
+                let val = if c + 1 < line.len() { line[c + 1..].clone().trim().clone() } else { "" }
+                headers.insert(name, val)
+            },
+            .None => (),
+        }
+        i += 1
+    }
+    let body_start = head_end + 4
+    let body: Vec<u8> = []
+    let j = body_start
+    while j < raw.len() {
+        body.push(raw[j])
+        j += 1
+    }
+    .Some(HttpReq { method: method, path: path, headers: headers, body: body })
+}
+
+// ── file / sketch helpers ──────────────────────────────────────────────────
+
+fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
+    match r { .Ok(v) => v, .Err(_) => false }
+}
+
+fn read_file_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    match read_file_bytes(path) {
+        .Some(b) => .Some(std.text.from_utf8_lossy(b.view_of())),
+        .None => .None,
+    }
+}
+
+fn read_file_bytes(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let r: Result<Vec<u8>, std.sys.IoError> = try { std.sys.Fs.read(path)? }
+    match r {
+        .Ok(b) => .Some(b),
+        .Err(_) => .None,
+    }
+}
+
+fn write_file_text(path: str, content: str) needs { std.sys.Fs } {
+    let b = std.bytes.of_str(content)
+    let _ = try std.sys.Fs.write(path, b)
+}
+
+fn ensure_dir(path: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(path)
+}
+
+fn is_p5_alias_path(req_path: str) -> bool {
+    req_path == "/p5.js" || req_path == "/p5.min.js" || req_path == "/lib/p5.js" || req_path == "/lib/p5.min.js" || req_path == "/libraries/p5.js"
+}
+
+fn is_p5_asset_path(req_path: str) -> bool {
+    req_path == "/assets/libs/p5.js" || is_p5_alias_path(req_path)
+}
+
+fn is_managed_asset_path(req_path: str) -> bool {
+    req_path == "/p5.json" || req_path == "/assets/libs/libs.js" || req_path == "/assets/favicon.ico" || req_path == "/favicon.ico" || is_p5_asset_path(req_path)
+}
+
+fn is_valid_p5_js_file(path: str) -> bool needs { std.sys.Fs } {
+    let b = read_file_bytes(path)
+    match b {
+        .None => false,
+        .Some(bytes) => {
+            if bytes.len() < 50000 { return false }
+            let head_len = if bytes.len() < 256 { bytes.len() } else { 256 }
+            let head: std.bytes.Bytes = std.bytes.Bytes.new()
+            let i: u64 = 0
+            while i < head_len { head.push_byte(bytes[i]); i += 1 }
+            let head_s = bytes_to_string_lossy(head.view_of())
+            if contains_str(head_s, "<!DOCTYPE html>") || contains_str(head_s, "<html") || starts_with(trim_ascii(head_s), "Not found") {
+                return false
+            }
+            // tail check
+            let tail_start = if bytes.len() > 256 { bytes.len() - 256 } else { 0 }
+            let tail: std.bytes.Bytes = std.bytes.Bytes.new()
+            let j = tail_start
+            while j < bytes.len() { tail.push_byte(bytes[j]); j += 1 }
+            let tail_s = trim_ascii(bytes_to_string_lossy(tail.view_of()))
+            if tail_s.len() == 0 { return false }
+            let last = tail_s.byte(tail_s.len() - 1)
+            last == 59u8 || last == 125u8 || last == 41u8
+        },
+    }
+}
+
+fn p5_cache_roots() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let home_opt = std.sys.Env.var_non_empty("HOME")
+    let home = match home_opt { .Some(s) => s, .None => "" }
+    if home.len() > 0 {
+        out.push(path_join(home, ".p5d"))
+        out.push(path_join(path_join(home, ".cache"), "p5d"))
+    }
+    out
+}
+
+fn latest_cached_p5_version() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let roots = p5_cache_roots()
+    let best = ""
+    let ri: u64 = 0
+    while ri < roots.len() {
+        let base = path_join(roots[ri].clone(), "versions")
+        let lr: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try { std.sys.Fs.list(base)? }
+        match lr {
+            .Ok(entries) => {
+                let i: u64 = 0
+                while i < entries.len() {
+                    let e = entries[i].clone()
+                    match e.kind {
+                        .Dir => {
+                            let name = e.name.clone()
+                            let p = path_join(path_join(base, name.clone()), "p5.js")
+                            if name.len() > 0 && is_valid_p5_js_file(p) {
+                                if best.len() == 0 || name > best { best = name }
+                            }
+                        },
+                        _ => (),
+                    }
+                    i += 1
+                }
+            },
+            .Err(_) => (),
+        }
+        ri += 1
+    }
+    if best.len() > 0 { .Some(best) } else { .None }
+}
+
+fn fetch_latest_p5_version_online() -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-fsSL")
+    std.sys.arg(mut cmd, "https://registry.npmjs.org/p5/latest")
+    let out_opt: Option<std.sys.Output> = try { .Some(std.sys.Process.run(cmd)?) } catch { _ => .None }
+    match out_opt {
+        .None => .None,
+        .Some(out) => {
+            let txt = out.stdout.clone()
+            match (try std.json.Value.parse(txt)) {
+                .Ok(v) => {
+                    let ver = jstr(v, "version")
+                    if ver.len() > 0 { .Some(ver) } else { .None }
+                },
+                .Err(_) => .None,
+            }
+        },
+    }
+}
+
+fn download_p5_js_to_cache(version: str, dest: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if file_exists(dest) && is_valid_p5_js_file(dest) { return true }
+    let url = "https://cdn.jsdelivr.net/npm/p5@${version}/lib/p5.js"
+    let tmp = "${dest}.download"
+    // ensure parent dir
+    let parent = {
+        let i = last_index_of_char(dest, 47u8)
+        match i { .Some(k) => dest[..k].clone(), .None => "." }
+    }
+    ensure_dir(parent)
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-fsSL")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, tmp.clone())
+    std.sys.arg(mut cmd, url)
+    let out_opt: Option<std.sys.Output> = try { .Some(std.sys.Process.run(cmd)?) } catch { _ => .None }
+    match out_opt {
+        .None => { let _ = try std.sys.Fs.remove(tmp.clone()); return false },
+        .Some(_) => (),
+    }
+    if !is_valid_p5_js_file(tmp) {
+        let _ = try std.sys.Fs.remove(tmp.clone())
+        return false
+    }
+    let _ = try std.sys.Fs.remove(dest.clone())
+    let rr: Result<(), std.sys.IoError> = try { std.sys.Fs.rename(tmp.clone(), dest)? }
+    match rr {
+        .Ok(_) => true,
+        .Err(_) => {
+            // copy fallback
+            let b = read_file_bytes(tmp)
+            match b {
+                .Some(bytes) => {
+                    let wr: Result<(), std.sys.IoError> = try { std.sys.Fs.write(dest, bytes)? }
+                    let _ = try std.sys.Fs.remove(tmp.clone())
+                    match wr { .Ok(_) => true, .Err(_) => false }
+                },
+                .None => { let _ = try std.sys.Fs.remove(tmp.clone()); false },
+            }
+        },
+    }
+}
+
+fn resolve_p5_version(dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    // 1) p5.json
+    let cfg_text = read_file_text(path_join(dir, "p5.json")) ?? ""
+    if cfg_text.len() > 0 {
+        match (try std.json.Value.parse(cfg_text)) {
+            .Ok(v) => {
+                let ver = jstr(v, "version")
+                if ver.len() > 0 && ver != "latest" { return .Some(ver) }
+            },
+            .Err(_) => (),
+        }
+    }
+    // 2) latest cached version
+    let cached = latest_cached_p5_version()
+    match cached {
+        .Some(v) => return .Some(v),
+        .None => (),
+    }
+    // 3) fetch latest online
+    fetch_latest_p5_version_online()
+}
+
+fn sanitize_rel_path(req_path: str) -> Option<str> {
+    // reject traversal
+    if contains_str(req_path, "..") { return .None }
+    let p = req_path.clone()
+    if p.len() == 0 { return .Some("index.html") }
+    let rel = if starts_with(p, "/") { str_from(p, 1) } else { p }
+    if rel.len() == 0 { return .Some("index.html") }
+    .Some(rel)
+}
+
+fn extract_json_object_keys(raw: str, obj_key: str) -> Vec<str> {
+    // Minimal extractor: finds "obj_key" : { ... } and returns quoted keys at depth 1.
+    let out: Vec<str> = []
+    let needle = "\"${obj_key}\""
+    let pos_opt = find_substr(raw, needle)
+    match pos_opt {
+        .None => { return out },
+        .Some(pos) => {
+            // find '{' after needle
+            let brace = find_char_from(raw, 123u8, pos)
+            match brace {
+                .None => { return out },
+                .Some(b0) => {
+                    let i = b0 + 1
+                    let depth: i64 = 1
+                    let in_str = false
+                    let esc = false
+                    let key_buf = ""
+                    let reading_key = false
+                    while i < raw.len() && depth > 0 {
+                        let c = raw.byte(i)
+                        if in_str {
+                            if esc {
+                                esc = false
+                                if reading_key { key_buf.push_byte(c) }
+                            } else if c == 92u8 {
+                                esc = true
+                                if reading_key { key_buf.push_byte(c) }
+                            } else if c == 34u8 {
+                                in_str = false
+                                if reading_key && depth == 1 {
+                                    // we read a key candidate; confirm it's followed by ':'
+                                    let j = i + 1
+                                    let is_key = false
+                                    while j < raw.len() {
+                                        let cj = raw.byte(j)
+                                        if cj == 32u8 || cj == 9u8 || cj == 10u8 || cj == 13u8 { j += 1; continue }
+                                        if cj == 58u8 { is_key = true }
+                                        break
+                                    }
+                                    if is_key { out.push(key_buf.clone()) }
+                                    reading_key = false
+                                    key_buf = ""
+                                }
+                            } else {
+                                if reading_key { key_buf.push_byte(c) }
+                            }
+                        } else {
+                            if c == 34u8 {
+                                in_str = true
+                                if depth == 1 { reading_key = true; key_buf = "" } else { reading_key = false }
+                            } else if c == 123u8 {
+                                depth += 1
+                            } else if c == 125u8 {
+                                depth -= 1
+                            } else {
+                                reading_key = false
+                            }
+                        }
+                        i += 1
+                    }
+                    out
+                },
+            }
+        },
+    }
+}
+
+fn generate_index_html(dir: str) -> str needs { std.sys.Fs } {
+    let cfg_text = read_file_text(path_join(dir, "p5.json")) ?? ""
+    let title = "p5.js Sketch"
+    let lib_names: Vec<str> = []
+    if cfg_text.len() > 0 {
+        match (try std.json.Value.parse(cfg_text)) {
+            .Ok(v) => {
+                let gist = jget(v, "gist")
+                let t = jstr(gist, "title")
+                if t.len() > 0 { title = t }
+            },
+            .Err(_) => (),
+        }
+        lib_names = extract_json_object_keys(cfg_text, "libs")
+    }
+    let out = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <title>${title}</title>\n  <link rel=\"icon\" type=\"image/x-icon\" href=\"assets/favicon.ico\">\n"
+    out.push("  <script src=\"assets/libs/p5.js\"></script>\n")
+    let i: u64 = 0
+    while i < lib_names.len() {
+        let n = lib_names[i].clone()
+        out.push("  <script src=\"assets/libs/${n}.js\"></script>\n")
+        i += 1
+    }
+    out.push("  <script src=\"assets/libs/libs.js\"></script>\n")
+    out.push("</head>\n<body>\n  <main>\n  </main>\n  <script src=\"sketch.js\"></script>\n</body>\n</html>")
+    out
+}
+
+fn replace_html_title(html: str, title: str) -> str {
+    // case-insensitive replace of <title>...</title>
+    let lower = ascii_lower(html)
+    let start = find_substr(lower, "<title>")
+    match start {
+        .None => html.clone(),
+        .Some(s) => {
+            let end = find_substr(lower, "</title>")
+            match end {
+                .None => html.clone(),
+                .Some(e) => {
+                    if e < s { return html.clone() }
+                    let before = html[..s].clone()
+                    let after = html[e + 8..].clone()
+                    "${before}<title>${title}</title>${after}"
+                },
+            }
+        },
+    }
+}
+
+fn inject_html(html: str, dir: str, lr_port: u16, inj_console: str, inj_lr: str, lr_enabled: bool) -> str needs { std.sys.Fs } {
+    let out = html.clone()
+    // title replacement from p5.json (matches original behavior)
+    let cfg_text = read_file_text(path_join(dir, "p5.json")) ?? ""
+    if cfg_text.len() > 0 {
+        match (try std.json.Value.parse(cfg_text)) {
+            .Ok(v) => {
+                let gist = jget(v, "gist")
+                let t = jstr(gist, "title")
+                if t.len() > 0 { out = replace_html_title(out, t) }
+            },
+            .Err(_) => (),
+        }
+    }
+    let console_inj = "<script>window.__P5_CDP_ACTIVE = false;</script><script>${inj_console}</script>"
+    // inject after <head...>
+    let head_pos = find_substr_ci(out, "<head")
+    match head_pos {
+        .Some(p) => {
+            let gt = find_char_from(out, 62u8, p)
+            match gt {
+                .Some(g) => {
+                    let before = out[..g + 1].clone()
+                    let after = out[g + 1..].clone()
+                    out = "${before}${console_inj}${after}"
+                },
+                .None => {
+                    out = "${console_inj}${out}"
+                },
+            }
+        },
+        .None => {
+            out = "${console_inj}${out}"
+        },
+    }
+    if lr_enabled && inj_lr.len() > 0 {
+        let lr_script = inj_lr.replace("__LR_PORT__", u64_to_str(lr_port.to_u64()))
+        let lr_tag = "<script>${lr_script}</script>"
+        let body_pos = find_substr_ci(out, "</body>")
+        match body_pos {
+            .Some(bp) => {
+                let before = out[..bp].clone()
+                let after = out[bp..].clone()
+                out = "${before}${lr_tag}${after}"
+            },
+            .None => {
+                out = "${out}${lr_tag}"
+            },
+        }
+    }
+    out
+}
+
+fn find_char_from(s: str, ch: u8, start: u64) -> Option<u64> {
+    let i = start
+    while i < s.len() {
+        if s.byte(i) == ch { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn find_substr(s: str, needle: str) -> Option<u64> {
+    if needle.len() == 0 { return .Some(0) }
+    if s.len() < needle.len() { return .None }
+    let i: u64 = 0
+    let limit = s.len() - needle.len() + 1
+    while i < limit {
+        let ok = true
+        let j: u64 = 0
+        while j < needle.len() {
+            if s.byte(i + j) != needle.byte(j) { ok = false; break }
+            j += 1
+        }
+        if ok { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn find_substr_ci(s: str, needle: str) -> Option<u64> {
+    let ls = ascii_lower(s)
+    let ln = ascii_lower(needle)
+    find_substr(ls, ln)
+}
+
+// ── static response serving ────────────────────────────────────────────────
+
+fn serve_file_path(fd: std.os.Fd, dir: str, backup_dir: str, req_path: str, lr_port: u16, inj_console: str, inj_lr: str, lr_enabled: bool) needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let path = req_path.clone()
+    let rel = match sanitize_rel_path(path) {
+        .Some(r) => r,
+        .None => {
+            let _ = try http_write_text(fd, 403u16, "text/plain; charset=utf-8", "Forbidden")
+            return
+        },
+    }
+    let is_index = (rel == "index.html" || rel == "")
+    let fp = if is_index { path_join(dir, "index.html") } else { path_join(dir, rel) }
+
+    // Restore missing protected files on access (best-effort).
+    if is_index && !file_exists(fp) {
+        let _ = restore_protected_file(dir.clone(), backup_dir.clone(), "index.html")
+    }
+    if rel == "sketch.js" && !file_exists(fp) {
+        let _ = restore_protected_file(dir.clone(), backup_dir.clone(), "sketch.js")
+    }
+    if rel == "p5.json" && !file_exists(fp) {
+        let _ = restore_protected_file(dir.clone(), backup_dir.clone(), "p5.json")
+    }
+
+    if is_index && !file_exists(fp) {
+        let html = generate_index_html(dir)
+        // Persist generated index so it can be backed up/protected.
+        write_file_text(fp, html.clone())
+        sync_protected_backup(dir.clone(), backup_dir.clone(), "index.html")
+        let out = inject_html(html, dir.clone(), lr_port, inj_console, inj_lr, lr_enabled)
+        let _ = try http_write_text(fd, 200u16, "text/html", out)
+        return
+    }
+
+    // managed assets: libs.js / p5.json / p5 aliases
+    if rel == "p5.json" && !file_exists(fp) {
+        write_file_text(fp, default_p5_json())
+        sync_protected_backup(dir.clone(), backup_dir.clone(), "p5.json")
+    }
+    if rel == "assets/libs/libs.js" {
+        let needs = !file_exists(fp)
+        if !needs {
+            let existing = read_file_text(fp) ?? ""
+            if !starts_with(existing, "// @ts-nocheck") { needs = true }
+        }
+        if needs {
+            ensure_dir(path_join(dir, "assets/libs"))
+            write_file_text(fp, libs_loader_js())
+        }
+    }
+    if rel == "favicon.ico" || rel == "assets/favicon.ico" {
+        // no embedded favicon binary in this build; serve a tiny empty response if missing
+        if !file_exists(fp) {
+            ensure_dir(path_join(dir, "assets"))
+            // write nothing; fall through to 404
+        }
+    }
+    if is_p5_asset_path("/${rel}") {
+        let p5p = path_join(dir, "assets/libs/p5.js")
+        // serve local if valid
+        if file_exists(p5p) && is_valid_p5_js_file(p5p) {
+            match read_file_bytes(p5p) {
+                .Some(b) => { let _ = try http_write_response(fd, 200u16, "text/javascript", b.view_of(), ""); return },
+                .None => (),
+            }
+        }
+        let ver = resolve_p5_version(dir)
+        match ver {
+            .Some(v) => {
+                let roots = p5_cache_roots()
+                let ri: u64 = 0
+                let cached = ""
+                while ri < roots.len() {
+                    let cand = path_join(path_join(path_join(roots[ri].clone(), "versions"), v.clone()), "p5.js")
+                    if file_exists(cand) && is_valid_p5_js_file(cand) { cached = cand; break }
+                    ri += 1
+                }
+                if cached.len() == 0 {
+                    // download to primary cache
+                    let home_opt = std.sys.Env.var_non_empty("HOME")
+                    let home = match home_opt { .Some(s) => s, .None => "" }
+                    if home.len() > 0 {
+                        let dest = path_join(path_join(path_join(path_join(home, ".p5d"), "versions"), v.clone()), "p5.js")
+                        let ok = download_p5_js_to_cache(v.clone(), dest.clone())
+                        if ok { cached = dest }
+                    }
+                }
+                if cached.len() > 0 {
+                    ensure_dir(path_join(dir, "assets/libs"))
+                    match read_file_bytes(cached) {
+                        .Some(b) => {
+                            let _ = try std.sys.Fs.write(p5p, b.clone())
+                            let _ = try http_write_response(fd, 200u16, "text/javascript", b.view_of(), "")
+                            return
+                        },
+                        .None => (),
+                    }
+                }
+            },
+            .None => (),
+        }
+        let _ = try http_write_not_found(fd, "p5.js not found in sketch or cache and could not be downloaded. Check p5.json version and network.")
+        return
+    }
+
+    match read_file_bytes(fp) {
+        .Some(b) => {
+            let ct = mime_for(fp)
+            if ends_with(fp, ".html") {
+                let html = std.text.from_utf8_lossy(b.view_of())
+                let out = inject_html(html, dir.clone(), lr_port, inj_console, inj_lr, lr_enabled)
+                let _ = try http_write_text(fd, 200u16, "text/html", out)
+            } else {
+                let _ = try http_write_response(fd, 200u16, ct, b.view_of(), "")
+            }
+        },
+        .None => {
+            let _ = try http_write_not_found(fd, "File not found")
+        },
+    }
+}
+
+fn read_http_request(fd: std.os.Fd) -> Option<HttpReq> needs { std.sys.Net } {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tmp: std.bytes.Bytes = std.bytes.Bytes.new()
+    let header_done = false
+    let content_len: u64 = 0
+    let head_end: u64 = 0
+    // read until headers complete
+    while !header_done {
+        tmp.clear()
+        let n_res: Result<u64, std.sys.IoError> = try { std.sys.Net.recv(fd, mut tmp)? }
+        let n = match n_res { .Ok(v) => v, .Err(_) => 0 }
+        if n == 0 { break }
+        buf.push_bytes(tmp.view_of())
+        match find_bytes(buf.view_of(), [13u8, 10u8, 13u8, 10u8]) {
+            .Some(pos) => {
+                header_done = true
+                head_end = pos + 4
+                // parse content-length
+                let head_str = bytes_to_string_lossy(buf.view_of()[..pos])
+                let lower = ascii_lower(head_str)
+                let cl_pos = find_substr(lower, "content-length:")
+                match cl_pos {
+                    .Some(cp) => {
+                        let after = lower[cp + 15..].clone()
+                        // read until end of line
+                        let line_end = find_substr(after, "\r\n")
+                        let val = match line_end {
+                            .Some(le) => after[..le].clone().trim(),
+                            .None => after.trim(),
+                        }
+                        content_len = try { std.num.parse_u64(val)? } catch { _ => 0 }
+                    },
+                    .None => { content_len = 0 },
+                }
+            },
+            .None => {
+                if buf.len() > 65536 { return .None }
+            },
+        }
+    }
+    if !header_done { return .None }
+    // read remaining body
+    while buf.len() < head_end + content_len {
+        tmp.clear()
+        let n_res: Result<u64, std.sys.IoError> = try { std.sys.Net.recv(fd, mut tmp)? }
+        let n = match n_res { .Ok(v) => v, .Err(_) => 0 }
+        if n == 0 { break }
+        buf.push_bytes(tmp.view_of())
+        if buf.len() > 10_000_000 { break }
+    }
+    parse_http_request(buf.view_of())
+}
+
+fn cdp_trim_one(s: str) -> str {
+    let out = s.trim()
+    out
+}
+
+fn cdp_strip_prefix(s: str, pref: str) -> Option<str> {
+    if starts_with(s, pref) {
+        let out = s[pref.len()..].clone()
+        return .Some(out)
+    }
+    .None
+}
+
+fn cdp_parse_ws_url(url: str) -> Option<(str, u16, str)> {
+    let rest = match cdp_strip_prefix(url, "ws://") {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    // rest = host[:port]/path...
+    let slash = find_substr(rest, "/")
+    let hostport = match slash {
+        .Some(i) => rest[..i].clone(),
+        .None => rest.clone(),
+    }
+    let path = match slash {
+        .Some(i) => rest[i..].clone(),
+        .None => "/",
+    }
+    let colon = find_substr(hostport, ":")
+    match colon {
+        .Some(i) => {
+            let host = hostport[..i].clone()
+            let pstr = hostport[i + 1..].clone()
+            let p = parse_u16(pstr, 0u16)
+            if p == 0u16 { return .None }
+            .Some((host, p, path))
+        },
+        .None => .Some((hostport, 80u16, path)),
+    }
+}
+
+fn cdp_parse_http_url(url: str) -> Option<(str, u16, str)> {
+    let rest = match cdp_strip_prefix(url, "http://") {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let slash = find_substr(rest, "/")
+    let hostport = match slash {
+        .Some(i) => rest[..i].clone(),
+        .None => rest.clone(),
+    }
+    let path = match slash {
+        .Some(i) => rest[i..].clone(),
+        .None => "/",
+    }
+    let colon = find_substr(hostport, ":")
+    match colon {
+        .Some(i) => {
+            let host = hostport[..i].clone()
+            let pstr = hostport[i + 1..].clone()
+            let p = parse_u16(pstr, 0u16)
+            if p == 0u16 { return .None }
+            .Some((host, p, path))
+        },
+        .None => .Some((hostport, 80u16, path)),
+    }
+}
+
+fn cdp_connect_tcp(host: str, port: u16) -> Option<std.os.Fd> needs { std.sys.Net } {
+    let addr_str = "${host}:${u64_to_str(port.to_u64())}"
+    let parsed: Result<std.sys.SocketAddr, std.Malformed> = try { std.sys.SocketAddr.parse(addr_str)? }
+    let addr = match parsed {
+        .Ok(a) => a,
+        .Err(_) => return .None,
+    }
+    let c: Result<std.os.Fd, std.sys.IoError> = try { std.sys.Net.connect(addr, .None)? }
+    match c {
+        .Ok(fd) => .Some(fd),
+        .Err(_) => .None,
+    }
+}
+
+fn cdp_send_all(fd: std.os.Fd, bytes: [u8]) -> bool needs { std.sys.Net } {
+    let sent: Result<(), std.sys.IoError> = try { std.sys.Net.send(fd, bytes)? }
+    match sent { .Ok(_) => true, .Err(_) => false }
+}
+
+fn cdp_read_some(fd: std.os.Fd, mut out: std.bytes.Bytes) -> u64 needs { std.sys.Net } {
+    let tmp: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n_res: Result<u64, std.sys.IoError> = try { std.sys.Net.recv(fd, mut tmp)? }
+    let n = match n_res { .Ok(v) => v, .Err(_) => 0 }
+    if n > 0 { out.push_bytes(tmp.view_of()) }
+    n
+}
+
+fn str_to_bytes(s: str) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    out
+}
+
+fn cdp_http_get(host: str, port: u16, path: str) -> Option<str> needs { std.sys.Net } {
+    let fd = match cdp_connect_tcp(host, port) { .Some(v) => v, .None => return .None }
+    let req = "GET ${path} HTTP/1.1\r\nHost: ${host}:${u64_to_str(port.to_u64())}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    let req_b = str_to_bytes(req)
+    if !cdp_send_all(fd, req_b.view_of()) {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    while true {
+        let n = cdp_read_some(fd, mut buf)
+        if n == 0 { break }
+        if buf.len() > 1024 * 1024 { break }
+    }
+    std.sys.Net.close_quiet(move fd)
+    let raw = bytes_to_string_lossy(buf.view_of())
+    let sep = find_substr(raw, "\r\n\r\n")
+    match sep {
+        .Some(i) => .Some(raw[i + 4..].clone()),
+        .None => .None,
+    }
+}
+
+fn cdp_random_key() -> str {
+    // fixed nonce is fine for a local one-shot client; server validates accept but we don't require it
+    "dGhlIHNhbXBsZSBub25jZQ=="
+}
+
+fn cdp_ws_connect_url(ws_url: str) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Clock } {
+    let (host, port, path) = match cdp_parse_ws_url(ws_url) { .Some(v) => v, .None => return .None }
+    let fd = match cdp_connect_tcp(host, port) { .Some(v) => v, .None => return .None }
+    let key = cdp_random_key()
+    let req = "GET ${path} HTTP/1.1\r\nHost: ${host}:${u64_to_str(port.to_u64())}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${key}\r\n\r\n"
+    let req_b = str_to_bytes(req)
+    if !cdp_send_all(fd, req_b.view_of()) {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    // read response headers
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    while true {
+        let n = cdp_read_some(fd, mut buf)
+        if n == 0 { break }
+        match find_bytes(buf.view_of(), [13u8, 10u8, 13u8, 10u8]) {
+            .Some(_) => break,
+            .None => {
+                if buf.len() > 16384 { break }
+            },
+        }
+    }
+    let head = bytes_to_string_lossy(buf.view_of())
+    let lower = ascii_lower(head)
+    let has101 = starts_with(lower, "http/1.1 101") || starts_with(lower, "http/1.0 101")
+    let has101mid = match find_substr(lower, " 101 ") { .Some(_) => true, .None => false }
+    let has101eol = match find_substr(lower, " 101\r\n") { .Some(_) => true, .None => false }
+    if !has101 && !has101mid && !has101eol {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    .Some(fd)
+}
+
+fn cdp_ws_encode_client_text(text: str) -> std.bytes.Bytes {
+    let payload = str_to_bytes(text)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte(0x81u8) // FIN + text
+    let n = payload.len()
+    if n < 126 {
+        out.push_byte(0x80u8 | n.to_u8())
+    } else if n <= 65535 {
+        out.push_byte(0x80u8 | 126u8)
+        out.push_u16_be(n.to_u16())
+    } else {
+        out.push_byte(0x80u8 | 127u8)
+        out.push_u64_be(n)
+    }
+    // mask key (fixed; fine for local client)
+    let mask: [u8; 4] = [0x11u8, 0x22u8, 0x33u8, 0x44u8]
+    out.push_bytes(mask)
+    let i: u64 = 0
+    while i < payload.len() {
+        out.push_byte(payload.byte(i) ^ mask[i % 4])
+        i += 1
+    }
+    out
+}
+
+fn cdp_ws_send_text(fd: std.os.Fd, text: str) -> bool needs { std.sys.Net } {
+    let frame = cdp_ws_encode_client_text(text)
+    cdp_send_all(fd, frame.view_of())
+}
+
+fn cdp_ws_read_message(fd: std.os.Fd) -> Option<(u8, std.bytes.Bytes)> needs { std.sys.Net } {
+    // returns (opcode, payload)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    // read header
+    while buf.len() < 2 {
+        let n = cdp_read_some(fd, mut buf)
+        if n == 0 { return .None }
+    }
+    let b0 = buf.byte(0)
+    let b1 = buf.byte(1)
+    let opcode = b0 & 0x0fu8
+    let masked = (b1 & 0x80u8) != 0u8
+    let len7 = (b1 & 0x7fu8).to_u64()
+    let need_hdr: u64 = 2
+    let plen: u64 = 0
+    if len7 < 126 {
+        plen = len7
+    } else if len7 == 126 {
+        need_hdr = 4
+        while buf.len() < need_hdr {
+            if cdp_read_some(fd, mut buf) == 0 { return .None }
+        }
+        plen = (buf.byte(2).to_u64() << 8) | buf.byte(3).to_u64()
+    } else {
+        need_hdr = 10
+        while buf.len() < need_hdr {
+            if cdp_read_some(fd, mut buf) == 0 { return .None }
+        }
+        plen = std.bytes.load_u64_be(buf.view_of(), 2)
+    }
+    let mask_len: u64 = if masked { 4 } else { 0 }
+    let total = need_hdr + mask_len + plen
+    while buf.len() < total {
+        if cdp_read_some(fd, mut buf) == 0 { return .None }
+        if buf.len() > 10_000_000 { return .None }
+    }
+    let payload: std.bytes.Bytes = std.bytes.Bytes.new()
+    let m0: u8 = 0u8
+    let m1: u8 = 0u8
+    let m2: u8 = 0u8
+    let m3: u8 = 0u8
+    let data_start = need_hdr + mask_len
+    if masked {
+        m0 = buf.byte(need_hdr)
+        m1 = buf.byte(need_hdr + 1)
+        m2 = buf.byte(need_hdr + 2)
+        m3 = buf.byte(need_hdr + 3)
+    }
+    let i: u64 = 0
+    while i < plen {
+        let b = buf.byte(data_start + i)
+        if masked {
+            let m = if i % 4 == 0 { m0 } else if i % 4 == 1 { m1 } else if i % 4 == 2 { m2 } else { m3 }
+            payload.push_byte(b ^ m)
+        } else {
+            payload.push_byte(b)
+        }
+        i += 1
+    }
+    .Some((opcode, payload))
+}
+
+fn cdp_ws_read_text(fd: std.os.Fd) -> Option<str> needs { std.sys.Net } {
+    // Read frames until we get a text message or close/error. Respond to pings minimally.
+    let tries: u64 = 0
+    while tries < 200 {
+        let msg = cdp_ws_read_message(fd)
+        match msg {
+            .None => return .None,
+            .Some((opcode, payload)) => {
+                if opcode == 0x1u8 {
+                    return .Some(bytes_to_string_lossy(payload.view_of()))
+                } else if opcode == 0x8u8 {
+                    return .None
+                } else if opcode == 0x9u8 {
+                    // ping -> pong
+                    let pong: std.bytes.Bytes = std.bytes.Bytes.new()
+                    pong.push_byte(0x8Au8)
+                    let n = payload.len()
+                    if n < 126 {
+                        pong.push_byte(0x80u8 | n.to_u8())
+                    } else {
+                        pong.push_byte(0x80u8 | 126u8)
+                        pong.push_u16_be(n.to_u16())
+                    }
+                    let mask: [u8; 4] = [0x55u8, 0x66u8, 0x77u8, 0x88u8]
+                    pong.push_bytes(mask)
+                    let i: u64 = 0
+                    while i < payload.len() {
+                        pong.push_byte(payload.byte(i) ^ mask[i % 4])
+                        i += 1
+                    }
+                    let _ = cdp_send_all(fd, pong.view_of())
+                }
+                // ignore pong/continuation/other
+            },
+        }
+        tries += 1
+    }
+    .None
+}
+
+fn cdp_extract_json_string_field(json: str, key: str) -> Option<str> {
+    // very small extractor for "key":"value" (no escapes handling beyond basic)
+    let needle = "\"${key}\""
+    let pos = find_substr(json, needle)
+    match pos {
+        .None => .None,
+        .Some(p) => {
+            let after = json[p + needle.len()..].clone()
+            // skip spaces and colon
+            let i: u64 = 0
+            while i < after.len() {
+                let b = after.byte(i)
+                if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 58u8 {
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            if i >= after.len() { return .None }
+            if after.byte(i) != 34u8 { return .None }
+            i += 1
+            let out = ""
+            while i < after.len() {
+                let b = after.byte(i)
+                if b == 34u8 { return .Some(out) }
+                if b == 92u8 {
+                    // escape
+                    if i + 1 < after.len() {
+                        let n = after.byte(i + 1)
+                        if n == 110u8 { out.push("\n") }
+                        else if n == 114u8 { out.push("\r") }
+                        else if n == 116u8 { out.push("\t") }
+                        else if n == 34u8 { out.push("\"") }
+                        else if n == 92u8 { out.push("\\") }
+                        else {
+                            let one: Vec<u8> = [n]
+                            out.push(std.text.from_utf8_lossy(one.view_of()))
+                        }
+                        i += 2
+                        continue
+                    }
+                }
+                let one: Vec<u8> = [b]
+                out.push(std.text.from_utf8_lossy(one.view_of()))
+                i += 1
+            }
+            .None
+        },
+    }
+}
+
+fn cdp_find_page_ws_url(json_list: str, origin: str) -> Option<(str, str)> {
+    // naive scan: find objects containing "webSocketDebuggerUrl" and "type":"page"
+    // Prefer one whose url starts with origin.
+    let best_ws = ""
+    let best_url = ""
+    let fallback_ws = ""
+    let fallback_url = ""
+    let i: u64 = 0
+    while i < json_list.len() {
+        // find next "webSocketDebuggerUrl"
+        let key = "\"webSocketDebuggerUrl\""
+        let pos = find_substr(json_list[i..].clone(), key)
+        match pos {
+            .None => break,
+            .Some(rel) => {
+                let abs = i + rel
+                // grab a window around it
+                let start = if abs > 500 { abs - 500 } else { 0 }
+                let end = if abs + 1500 < json_list.len() { abs + 1500 } else { json_list.len() }
+                let chunk = json_list[start..end].clone()
+                let ws = cdp_extract_json_string_field(chunk, "webSocketDebuggerUrl") ?? ""
+                let typ = cdp_extract_json_string_field(chunk, "type") ?? ""
+                let url = cdp_extract_json_string_field(chunk, "url") ?? ""
+                if ws.len() > 0 && (typ == "page" || typ.len() == 0) {
+                    if fallback_ws.len() == 0 {
+                        fallback_ws = ws.clone()
+                        fallback_url = url.clone()
+                    }
+                    if origin.len() > 0 && starts_with(url, origin) {
+                        best_ws = ws.clone()
+                        best_url = url.clone()
+                    }
+                }
+                i = abs + key.len()
+            },
+        }
+    }
+    if best_ws.len() > 0 { return .Some((best_ws, best_url)) }
+    if fallback_ws.len() > 0 { return .Some((fallback_ws, fallback_url)) }
+    .None
+}
+
+fn cdp_discover(cdp_port: u16, server_port: u16) -> (bool, str, str) needs { std.sys.Net } {
+    // returns (ok, ws_url_or_err, page_url)
+    let host = "127.0.0.1"
+    let port = cdp_port
+    let body = cdp_http_get(host, port, "/json/version")
+    let origin = "http://localhost:${u64_to_str(server_port.to_u64())}"
+    match body {
+        .Some(b) => {
+            let ws = cdp_extract_json_string_field(b, "webSocketDebuggerUrl") ?? ""
+            if ws.len() > 0 {
+                let list = cdp_http_get(host, port, "/json")
+                let purl = match list {
+                    .Some(lb) => {
+                        match cdp_find_page_ws_url(lb, origin) {
+                            .Some((_ws2, u)) => if u.len() > 0 { u } else { "" },
+                            .None => "",
+                        }
+                    },
+                    .None => "",
+                }
+                return (true, ws, purl)
+            }
+        },
+        .None => (),
+    }
+    // fallback: /json
+    let list = cdp_http_get(host, port, "/json")
+    match list {
+        .Some(lb) => {
+            match cdp_find_page_ws_url(lb, origin) {
+                .Some((ws, purl)) => return (true, ws, purl),
+                .None => return (false, "No debuggable page with webSocketDebuggerUrl found", ""),
+            }
+        },
+        .None => return (false, "No CDP endpoint at 127.0.0.1:${u64_to_str(port.to_u64())}", ""),
+    }
+}
+
+fn cdp_eval(ws_url: str, expr: str) -> (bool, str) needs { std.sys.Net, std.sys.Clock } {
+    let fd = match cdp_ws_connect_url(ws_url) { .Some(v) => v, .None => return (false, "{\"error\":\"CDP websocket connect failed\"}") }
+    // send Runtime.enable (best effort)
+    let en = "{\"id\":1,\"method\":\"Runtime.enable\"}"
+    if !cdp_ws_send_text(fd, en) {
+        std.sys.Net.close_quiet(move fd)
+        return (false, "{\"error\":\"CDP send failed\"}")
+    }
+    // read one message (enable response) - ignore
+    let _ = cdp_ws_read_text(fd)
+
+    // build evaluate command
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("id", 2)
+    w.field_str("method", "Runtime.evaluate")
+    w.key("params")
+    w.begin_object()
+    w.field_str("expression", expr)
+    w.field_bool("returnByValue", true)
+    w.field_bool("awaitPromise", false)
+    w.end_object()
+    w.end_object()
+    let msg = w.finish()
+    if !cdp_ws_send_text(fd, msg) {
+        std.sys.Net.close_quiet(move fd)
+        return (false, "{\"error\":\"CDP send failed\"}")
+    }
+    // read until id 2
+    let tries: u64 = 0
+    while tries < 200 {
+        let txt = cdp_ws_read_text(fd)
+        match txt {
+            .None => {
+                std.sys.Net.close_quiet(move fd)
+                return (false, "{\"error\":\"CDP connection closed\"}")
+            },
+            .Some(t) => {
+                // check if response for id 2
+                let has_id2 = match find_substr(t, "\"id\":2") { .Some(_) => true, .None => false }
+                let has_id2s = match find_substr(t, "\"id\": 2") { .Some(_) => true, .None => false }
+                if has_id2 || has_id2s {
+                    std.sys.Net.close_quiet(move fd)
+                    // extract "result" field if present; return whole message's result for compatibility
+                    // try to return the "result" object value
+                    match (try std.json.Value.parse(t)) {
+                        .Ok(v) => {
+                            match v.get_view("result") {
+                                .Some(r) => return (true, r.encode()),
+                                .None => {
+                                    match v.get_view("error") {
+                                        .Some(e) => return (false, e.encode()),
+                                        .None => return (true, t),
+                                    }
+                                },
+                            }
+                        },
+                        .Err(_) => return (true, t),
+                    }
+                }
+                // ignore events
+            },
+        }
+        tries += 1
+    }
+    std.sys.Net.close_quiet(move fd)
+    (false, "{\"error\":\"CDP timeout waiting for evaluate response\"}")
+}
+
+fn handle_api(req: HttpReq, mut st: P5State, lr_port: u16) -> (u16, str, str, bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net } {
+    // returns (status, content_type, body, is_stream_console)
+    let method = req.method.clone()
+    let path = req.path.clone()
+
+    if method == "OPTIONS" {
+        return (204u16, "text/plain", "", false)
+    }
+
+    if method == "GET" && path == "/api/health" {
+        let b = "{\"status\":\"ok\",\"server\":\"p5d\",\"port\":${u64_to_str(st.cfg.port.to_u64())},\"console_buffer_size\":${u64_to_str(st.console.len())}}"
+        return (200u16, "application/json", b, false)
+    }
+
+    if method == "GET" && path == "/__p5d_reload" {
+        let b = "{\"seq\":${u64_to_str(st.reload_seq)}}"
+        return (200u16, "application/json", b, false)
+    }
+
+    if method == "POST" && path == "/api/console/log" {
+        let raw = bytes_to_string_lossy(req.body.view_of())
+        match (try std.json.Value.parse(raw)) {
+            .Ok(v) => {
+                let kind = jstr(v, "type")
+                if kind == "console_batch" {
+                    // logs array
+                    match v.get_view("logs") {
+                        .Some(logs) => {
+                            match logs {
+                                .List { items } => {
+                                    let i: u64 = 0
+                                    while i < items.len() {
+                                        let e = items[i].clone()
+                                        let lvl = jstr(e, "level")
+                                        let msg = jstr(e, "message")
+                                        let src = jstr(e, "source")
+                                        let lvl2 = if lvl.len() == 0 { "log" } else { lvl }
+                                        let src2 = if src.len() == 0 { "browser" } else { src }
+                                        let line = console_entry_json(lvl2.clone(), msg.clone(), src2, now_iso())
+                                        console_push(mut st, line.encode())
+                                        let formatted = format_browser_log(lvl2, msg, st.cfg.timestamps)
+                                        std.sys.Stdio.write_out("${formatted}\n") catch { _ => () }
+                                        i += 1
+                                    }
+                                },
+                                _ => (),
+                            }
+                        },
+                        .None => (),
+                    }
+                } else {
+                    let lvl = jstr(v, "level")
+                    let msg = jstr(v, "message")
+                    let src = jstr(v, "source")
+                    let lvl2 = if lvl.len() == 0 { "log" } else { lvl }
+                    let src2 = if src.len() == 0 { "browser" } else { src }
+                    let line = console_entry_json(lvl2.clone(), msg.clone(), src2, now_iso())
+                    console_push(mut st, line.encode())
+                    let formatted = format_browser_log(lvl2, msg, st.cfg.timestamps)
+                    std.sys.Stdio.write_out("${formatted}\n") catch { _ => () }
+                }
+                return (200u16, "application/json", "{\"status\":\"received\"}", false)
+            },
+            .Err(_) => return (400u16, "application/json", "{\"error\":\"Invalid request\"}", false),
+        }
+    }
+
+    if method == "GET" && path == "/api/console/stream" {
+        let (body, _next) = console_since(st, 0)
+        // format as plain text lines (one JSON per line) for simple clients
+        return (200u16, "text/plain; charset=utf-8", body, true)
+    }
+
+    if method == "GET" && path == "/api/cdp/status" {
+        if st.cdp_connected {
+            let b = "{\"connected\":true,\"url\":\"${st.cdp_page_url}\",\"paused\":false}"
+            return (200u16, "application/json", b, false)
+        }
+        let b = "{\"connected\":false,\"paused\":false}"
+        return (200u16, "application/json", b, false)
+    }
+
+    if method == "POST" && path == "/api/cdp/connect" {
+        if st.cdp_connected {
+            let b = "{\"status\":\"already_connected\",\"url\":\"${st.cdp_page_url}\"}"
+            return (200u16, "application/json", b, false)
+        }
+        let (ok, ws_or_err, purl) = cdp_discover(st.cfg.cdp_port, st.cfg.port)
+        if ok {
+            st.cdp_connected = true
+            st.cdp_ws_url = ws_or_err
+            st.cdp_page_url = purl
+            let b = "{\"status\":\"connected\",\"url\":\"${st.cdp_page_url}\"}"
+            return (200u16, "application/json", b, false)
+        } else {
+            st.cdp_connected = false
+            st.cdp_ws_url = ""
+            st.cdp_page_url = ""
+            let b = "{\"status\":\"error\",\"message\":\"${ws_or_err}\"}"
+            return (503u16, "application/json", b, false)
+        }
+    }
+
+    if method == "DELETE" && path == "/api/cdp/connect" {
+        if st.cdp_connected {
+            st.cdp_connected = false
+            st.cdp_ws_url = ""
+            st.cdp_page_url = ""
+            return (200u16, "application/json", "{\"status\":\"disconnected\"}", false)
+        }
+        return (200u16, "application/json", "{\"status\":\"not_connected\"}", false)
+    }
+
+    if method == "POST" && path == "/api/cdp/evaluate" {
+        if !st.cdp_connected {
+            return (503u16, "application/json", "{\"error\":\"CDP not connected\"}", false)
+        }
+        let raw = bytes_to_string_lossy(req.body.view_of())
+        let expr = match (try std.json.Value.parse(raw)) {
+            .Ok(v) => jstr(v, "expression"),
+            .Err(_) => "",
+        }
+        if expr.len() == 0 {
+            return (400u16, "application/json", "{\"error\":\"Missing expression\"}", false)
+        }
+        let (ok, out) = cdp_eval(st.cdp_ws_url.clone(), expr)
+        if ok {
+            return (200u16, "application/json", out, false)
+        } else {
+            return (502u16, "application/json", out, false)
+        }
+    }
+
+    if method == "GET" && path == "/api/cdp/debug/state" || (method == "GET" && path == "/api/cdp/debug/stack") {
+        if st.cdp_connected {
+            let b = "{\"connected\":true,\"url\":\"${st.cdp_page_url}\",\"paused\":false,\"callFrames\":[],\"scopes\":[],\"breakpoints\":[]}"
+            return (200u16, "application/json", b, false)
+        }
+        let b = "{\"connected\":false,\"paused\":false,\"callFrames\":[],\"scopes\":[],\"breakpoints\":[]}"
+        return (200u16, "application/json", b, false)
+    }
+
+    if method == "GET" && path == "/api/cdp/stream" {
+        if st.cdp_connected {
+            let b = "{\"type\":\"status\",\"state\":\"connected\",\"url\":\"${st.cdp_page_url}\"}\n"
+            return (200u16, "application/x-ndjson", b, true)
+        }
+        let b = "{\"type\":\"status\",\"state\":\"disconnected\"}\n"
+        return (200u16, "application/x-ndjson", b, true)
+    }
+
+    if starts_with(path, "/api/cdp/") {
+        if !st.cdp_connected {
+            return (503u16, "application/json", "{\"error\":\"CDP not connected\"}", false)
+        }
+        return (501u16, "application/json", "{\"error\":\"CDP endpoint not supported in this minimal Blood build\"}", false)
+    }
+
+    if method == "GET" || method == "HEAD" {
+        return (0u16, "", "", false) // signal: serve static
+    }
+
+    if starts_with(path, "/api/") {
+        return (404u16, "application/json", "{\"error\":\"Not found\"}", false)
+    }
+
+    (405u16, "text/plain; charset=utf-8", "Method not allowed", false)
+}
+
+
+
+fn ensure_sketch_essentials(dir: str) needs { std.sys.Fs } {
+    let p5_json = path_join(dir, "p5.json")
+    if !file_exists(p5_json) { write_file_text(p5_json, default_p5_json()) }
+    let tsconfig = path_join(dir, "tsconfig.json")
+    if !file_exists(tsconfig) { write_file_text(tsconfig, default_tsconfig_json()) }
+    let sketch = path_join(dir, "sketch.js")
+    if !file_exists(sketch) { write_file_text(sketch, default_sketch_js()) }
+    let assets_dir = path_join(dir, "assets")
+    ensure_dir(assets_dir)
+    let libs_dir = path_join(assets_dir, "libs")
+    ensure_dir(libs_dir)
+    let libs_js = path_join(libs_dir, "libs.js")
+    if !file_exists(libs_js) {
+        write_file_text(libs_js, libs_loader_js())
+    } else {
+        let existing = read_file_text(libs_js) ?? ""
+        if !starts_with(existing, "// @ts-nocheck") {
+            write_file_text(libs_js, libs_loader_js())
+        }
+    }
+    let types_dir = path_join(assets_dir, "types")
+    ensure_dir(types_dir)
+    let p5_dts = path_join(types_dir, "p5.d.ts")
+    if !file_exists(p5_dts) { write_file_text(p5_dts, asset_p5_dts()) }
+    let global_dts = path_join(types_dir, "global.d.ts")
+    if !file_exists(global_dts) { write_file_text(global_dts, asset_global_dts()) }
+}
+
+fn make_backup_dir() -> str needs { std.sys.Env, std.sys.Clock } {
+    let tmp = std.sys.temp_dir()
+    // Best-effort uniqueness (no pid API in Blood std); wall_ns reduces collisions.
+    let stamp = i64_to_str(std.time.wall_ns())
+    path_join(tmp, "p5d-blood-backup-${stamp}")
+}
+
+fn is_protected_name(name: str) -> bool {
+    name == "p5.json" || name == "sketch.js" || name == "index.html"
+}
+
+fn protected_backup_path(backup_dir: str, name: str) -> str {
+    path_join(backup_dir, name)
+}
+
+fn sync_protected_backup(dir: str, backup_dir: str, name: str) needs { std.sys.Fs } {
+    if !is_protected_name(name) { return }
+    let src = path_join(dir, name)
+    let bytes = read_file_bytes(src)
+    match bytes {
+        .Some(b) => {
+            ensure_dir(backup_dir)
+            let dest = protected_backup_path(backup_dir, name)
+            let tmp = "${dest}.tmp"
+            let wr: Result<(), std.sys.IoError> = try { std.sys.Fs.write(tmp, b.clone())? }
+            match wr {
+                .Ok(_) => {
+                    let rr: Result<(), std.sys.IoError> = try { std.sys.Fs.rename(tmp, dest.clone())? }
+                    match rr {
+                        .Ok(_) => (),
+                        .Err(_) => {
+                            // best-effort fallback: direct write
+                            let _ = try std.sys.Fs.write(dest, b)
+                            let _ = try std.sys.Fs.remove(tmp)
+                        },
+                    }
+                },
+                .Err(_) => {
+                    // fallback: direct write
+                    let _ = try std.sys.Fs.write(dest, b)
+                },
+            }
+        },
+        .None => (),
+    }
+}
+
+fn default_protected_content(name: str, dir: str) -> Option<str> needs { std.sys.Fs } {
+    if name == "p5.json" { return .Some(default_p5_json()) }
+    if name == "sketch.js" { return .Some(default_sketch_js()) }
+    if name == "index.html" { return .Some(generate_index_html(dir)) }
+    .None
+}
+
+fn restore_protected_file(dir: str, backup_dir: str, name: str) -> bool needs { std.sys.Fs } {
+    if !is_protected_name(name) { return false }
+    let dest = path_join(dir, name)
+    if file_exists(dest) { return false }
+    let backup = protected_backup_path(backup_dir, name)
+    let bytes = read_file_bytes(backup)
+    match bytes {
+        .Some(b) => {
+            ensure_dir(dir)
+            let wr: Result<(), std.sys.IoError> = try { std.sys.Fs.write(dest, b)? }
+            match wr {
+                .Ok(_) => { true },
+                .Err(_) => false,
+            }
+        },
+        .None => {
+            match default_protected_content(name, dir) {
+                .Some(content) => {
+                    ensure_dir(dir)
+                    write_file_text(dest, content)
+                    file_exists(path_join(dir, name))
+                },
+                .None => false,
+            }
+        },
+    }
+}
+
+fn seed_protected_backups(dir: str, backup_dir: str) needs { std.sys.Fs } {
+    ensure_dir(backup_dir)
+    sync_protected_backup(dir, backup_dir, "p5.json")
+    sync_protected_backup(dir, backup_dir, "sketch.js")
+    sync_protected_backup(dir, backup_dir, "index.html")
+}
+
+fn cleanup_backup_dir(backup_dir: str) needs { std.sys.Fs } {
+    // Best-effort: remove known files then the directory.
+    let names: Vec<str> = ["p5.json", "sketch.js", "index.html", "p5.json.tmp", "sketch.js.tmp", "index.html.tmp"]
+    let i: u64 = 0
+    while i < names.len() {
+        let p = protected_backup_path(backup_dir, names[i].clone())
+        let _ = try std.sys.Fs.remove(p)
+        i += 1
+    }
+    let _ = try std.sys.Fs.remove(backup_dir)
+}
+
+// ── logging ────────────────────────────────────────────────────────────────
+
+fn ts_prefix(enabled: bool) -> str needs { std.sys.Clock } {
+    if enabled { "${now_hms()} " } else { "" }
+}
+
+fn slog(level: str, msg: str, verbose: bool, timestamps: bool) needs { std.sys.Stdio, std.sys.Clock } {
+    let is_debug = level == "debug"
+    if is_debug && !verbose { return }
+    let emoji = if level == "ok" { "✅" }
+        else if level == "warn" { "⚠️ " }
+        else if level == "error" { "❌" }
+        else if level == "debug" { "🔍" }
+        else { "ℹ️ " }
+    let label = if level == "ok" { "ok     " }
+        else if level == "warn" { "warn   " }
+        else if level == "error" { "error  " }
+        else if level == "debug" { "debug  " }
+        else { "info   " }
+    let prefix = ts_prefix(timestamps)
+    let line = "${prefix}${emoji} ${label}${msg}"
+    if level == "error" {
+        std.sys.Stdio.eprintln(line)
+    } else {
+        std.sys.Stdio.write_out("${line}\n") catch { _ => () }
+    }
+}
+
+fn browser_level_label(level: str) -> str {
+    let l = ascii_lower(level)
+    if l == "error" || l == "assert" { "ERROR" }
+    else if l == "warn" || l == "warning" { "WARN " }
+    else if l == "info" { "INFO " }
+    else if l == "debug" { "DEBUG" }
+    else { "LOG  " }
+}
+
+fn format_browser_log(level: str, msg: str, timestamps: bool) -> str needs { std.sys.Clock } {
+    let label = browser_level_label(level)
+    let prefix = ts_prefix(timestamps)
+    "${prefix}[browser ${label}] ${msg}"
+}
+
+// ── watcher ────────────────────────────────────────────────────────────────
+
+struct WatchEntry {
+    path: str,
+    mtime: i64,
+}
+
+struct WatchState {
+    entries: Vec<WatchEntry>,
+    initialized: bool,
+}
+
+fn watch_new() -> WatchState { WatchState { entries: [], initialized: false } }
+
+fn should_watch(path: str, ex: Vec<str>, ext: Vec<str>) -> bool {
+    let name = basename(path)
+    let i: u64 = 0
+    while i < ex.len() {
+        let pat = ex[i].clone()
+        if contains_str(path, pat) || name == pat { return false }
+        i += 1
+    }
+    let j: u64 = 0
+    while j < ext.len() {
+        if ends_with(path, ext[j]) { return true }
+        j += 1
+    }
+    false
+}
+
+fn scan_mtimes(dir: str, ex: Vec<str>, ext: Vec<str>) -> Vec<WatchEntry> needs { std.sys.Fs } {
+    let out: Vec<WatchEntry> = []
+    let stack: Vec<str> = [dir.clone()]
+    while stack.len() > 0 {
+        let cur = stack.pop() catch { _ => "" }
+        if cur.len() == 0 { continue }
+        let lr: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try { std.sys.Fs.list(cur)? }
+        match lr {
+            .Ok(entries) => {
+                let i: u64 = 0
+                while i < entries.len() {
+                    let e = entries[i].clone()
+                    let name = e.name.clone()
+                    let full = path_join(cur, name)
+                    let kind = e.kind
+                    match kind {
+                        .Dir => {
+                            let mut_skip = false
+                            let k: u64 = 0
+                            while k < ex.len() { if name == ex[k] { mut_skip = true }; k += 1 }
+                            if !mut_skip { stack.push(full) }
+                        },
+                        .File => {
+                            if should_watch(full, ex, ext) {
+                                let sr: Result<std.sys.Stat, std.sys.IoError> = try { std.sys.Fs.stat(full)? }
+                                match sr {
+                                    .Ok(st) => { out.push(WatchEntry { path: full, mtime: st.modified.ns }) },
+                                    .Err(_) => (),
+                                }
+                            }
+                        },
+                        _ => (),
+                    }
+                    i += 1
+                }
+            },
+            .Err(_) => (),
+        }
+    }
+    out
+}
+
+fn mtime_for(entries: Vec<WatchEntry>, path: str) -> Option<i64> {
+    let i: u64 = 0
+    while i < entries.len() {
+        if entries[i].path == path { return .Some(entries[i].mtime) }
+        i += 1
+    }
+    .None
+}
+
+fn watcher_poll(ws: WatchState, dir: str, ex: Vec<str>, ext: Vec<str>) -> (WatchState, Vec<str>) needs { std.sys.Fs } {
+    let cur = scan_mtimes(dir, ex, ext)
+    let changed: Vec<str> = []
+    if ws.initialized {
+        let i: u64 = 0
+        while i < cur.len() {
+            let p = cur[i].path.clone()
+            let mt = cur[i].mtime
+            match mtime_for(ws.entries, p.clone()) {
+                .Some(old) => { if old != mt { changed.push(p) } },
+                .None => { changed.push(p) },
+            }
+            i += 1
+        }
+    }
+    (WatchState { entries: cur, initialized: true }, changed)
+}
+
+
+// ── live reload websocket (separate lr-port, original-compatible) ───────────
+
+struct LrWsClient { fd: std.os.Fd }
+
+fn lr_ws_send_text(fd: std.os.Fd, msg: str) -> bool needs { std.sys.Net } {
+    let payload = std.bytes.of_str(msg)
+    let frame = http.ws_encode_frame(true, 1u8, payload.view_of(), .None)
+    let r: Result<(), std.sys.IoError> = try { std.sys.Net.send(fd, frame.view_of())? }
+    match r { .Ok(_) => true, .Err(_) => false }
+}
+
+fn lr_ws_handshake(fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    let req_opt = read_http_request(fd)
+    match req_opt {
+        .None => false,
+        .Some(req) => {
+            let key = header_get(req, "sec-websocket-key")
+            if key.len() == 0 { return false }
+            let accept = http.websocket_accept_key(key)
+            let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n"
+            let sent: Result<(), std.sys.IoError> = try { std.sys.Net.send(fd, std.bytes.of_str(resp))? }
+            match sent {
+                .Err(_) => false,
+                .Ok(_) => {
+                    let _ = lr_ws_send_text(fd, "{\"type\":\"connected\",\"message\":\"Live reload connected\"}")
+                    true
+                },
+            }
+        },
+    }
+}
+
+fn lr_ws_broadcast(mut clients: Vec<LrWsClient>, msg: str) -> Vec<LrWsClient> needs { std.sys.Net } {
+    let out: Vec<LrWsClient> = []
+    while clients.len() > 0 {
+        let c = clients.pop() catch { _ => break }
+        let ok = lr_ws_send_text(c.fd, msg)
+        if ok {
+            out.push(c)
+        } else {
+            std.sys.Net.close_quiet(move c.fd)
+        }
+    }
+    out
+}
+
+// ── CLI / main ─────────────────────────────────────────────────────────────
+
+fn help_text() -> str {
+    "p5d - dev server and debugger daemon for p5.js sketches\n\nUsage:\n  p5d [port] [options]\n  p5d init [name]\n\nCommands:\n  init [name]                   Create/initialize a sketchspace folder (creates p5.json, sketch.js, tsconfig, types)\n\nOptions:\n  --dir, --watch-dir <path>     Sketch directory (default: current dir)\n  --host <addr>                 Bind address (default: 127.0.0.1)\n  --lr-port <port>              Live reload WebSocket port (default: 12002)\n  --lr-debounce <ms>            Live reload debounce in ms (default: 300)\n  --lr-extensions <exts>        Comma-separated extensions to watch\n  --lr-exclude <names>          Comma-separated directory/file names to exclude\n  --lr-disabled                 Disable live reload\n  --cdp-port <port>             Chrome DevTools Protocol port (default: 9222)\n  --verbose, --debug, -v        Verbose logging\n  --timestamps / --no-timestamps  Show timestamps in printed logs (default: off)\n  --color / --no-color          Force or disable colored output\n  -h, --help                    Show this help\n  -V, --version                 Show version\n"
+}
+
+fn parse_u16(s: str, def: u16) -> u16 {
+    let v: u64 = try { std.num.parse_u64(s)? } catch { _ => return def }
+    if v > 65535 { def } else { v.to_u16() }
+}
+
+fn parse_u64_def(s: str, def: u64) -> u64 {
+    try { std.num.parse_u64(s)? } catch { _ => def }
+}
+
+fn split_csv(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = s.split(",")
+    let i: u64 = 0
+    while i < parts.len() {
+        let p = parts[i].clone().trim()
+        if p.len() > 0 { out.push(p) }
+        i += 1
+    }
+    out
+}
+
+fn parse_args(args: Vec<str>) -> Cfg {
+    let cfg = default_cfg()
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "-h" || a == "--help" {
+            let _ = a
+        } else if a == "--version" || a == "-V" {
+            let _ = a
+        } else if a == "--dir" || a == "--watch-dir" {
+            if i + 1 < args.len() { cfg.dir = .Some(args[i + 1].clone()); i += 1 }
+        } else if a == "--host" || a == "--bind" {
+            if i + 1 < args.len() { let v = args[i + 1].clone(); if v.len() > 0 { cfg.host = v }; i += 1 }
+        } else if a == "--lr-port" {
+            if i + 1 < args.len() { cfg.lr_port = parse_u16(args[i + 1].clone(), cfg.lr_port); i += 1 }
+        } else if a == "--lr-debounce" {
+            if i + 1 < args.len() { cfg.lr_debounce_ms = parse_u64_def(args[i + 1].clone(), cfg.lr_debounce_ms); i += 1 }
+        } else if a == "--lr-extensions" {
+            if i + 1 < args.len() { cfg.lr_ext = split_csv(args[i + 1].clone()); i += 1 }
+        } else if a == "--lr-exclude" {
+            if i + 1 < args.len() { cfg.lr_ex = split_csv(args[i + 1].clone()); i += 1 }
+        } else if a == "--lr-disabled" {
+            cfg.lr_enabled = false
+        } else if a == "--cdp-port" {
+            if i + 1 < args.len() { cfg.cdp_port = parse_u16(args[i + 1].clone(), cfg.cdp_port); i += 1 }
+        } else if a == "--verbose" || a == "--debug" || a == "-v" {
+            cfg.verbose = true
+        } else if a == "--timestamps" {
+            cfg.timestamps = true
+        } else if a == "--no-timestamps" {
+            cfg.timestamps = false
+        } else if a == "--color" || a == "--no-color" {
+            let _ = a
+        } else if starts_with(a, "--") {
+            if i + 1 < args.len() { i += 1 }
+        } else {
+            let n = parse_u16(a, 0u16)
+            if n > 0u16 { cfg.port = n }
+        }
+        i += 1
+    }
+    cfg
+}
+
+fn do_init(args: Vec<str>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let target = "."
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a != "init" && a != "new" && !starts_with(a, "-") {
+            target = a
+            break
+        }
+        if (a == "--dir" || a == "--watch-dir") && i + 1 < args.len() {
+            target = args[i + 1].clone()
+            i += 1
+        }
+        i += 1
+    }
+    ensure_dir(target)
+    ensure_sketch_essentials(target)
+    std.sys.Stdio.write_out("Initialized p5 sketchspace in ${target}\n") catch { _ => () }
+}
+
+fn arg0(args: Vec<str>, n: u64) -> str {
+    if n < args.len() { args[n].clone() } else { "" }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    let args = std.os.args()
+    let bare = args.len() == 0
+    let cmd = arg0(args, 0)
+
+    if cmd == "init" || cmd == "new" {
+        do_init(args)
+        return 0u8
+    }
+    if cmd == "-h" || cmd == "--help" || cmd == "help" {
+        std.sys.Stdio.write_out(help_text()) catch { _ => () }
+        return 0u8
+    }
+    if cmd == "-V" || cmd == "--version" || cmd == "version" {
+        std.sys.Stdio.write_out("p5d ${version()}\n") catch { _ => () }
+        return 0u8
+    }
+
+    let args2 = if cmd == "serve" {
+        let out: Vec<str> = []
+        let i: u64 = 1
+        while i < args.len() { out.push(args[i].clone()); i += 1 }
+        out
+    } else {
+        args
+    }
+
+    let cfg = parse_args(args2)
+
+    let dir = match cfg.dir {
+        .Some(d) => d,
+        .None => ".",
+    }
+
+    let is_sketchspace = file_exists(path_join(dir, "p5.json")) || file_exists(path_join(dir, "sketch.js"))
+    if !bare || is_sketchspace {
+        ensure_sketch_essentials(dir)
+    }
+
+    let backup_dir = make_backup_dir()
+    ensure_dir(backup_dir)
+    let _ = restore_protected_file(dir.clone(), backup_dir.clone(), "p5.json")
+    let _ = restore_protected_file(dir.clone(), backup_dir.clone(), "sketch.js")
+    let _ = restore_protected_file(dir.clone(), backup_dir.clone(), "index.html")
+    seed_protected_backups(dir.clone(), backup_dir.clone())
+
+    std.sys.Stdio.write_out("🌸 p5d    A friendly daemon for reloading and debugging your sketches\n") catch { _ => () }
+    if cfg.verbose {
+        slog("info", "verbose logging enabled", cfg.verbose, cfg.timestamps)
+    }
+    slog("debug", "serving directory: ${dir}", cfg.verbose, cfg.timestamps)
+
+    // bind main port (try successive ports)
+    let port = cfg.port
+    let tries: u64 = 0
+    let started = false
+    while tries < 20 && !started {
+        let p = (port.to_u64() + tries).to_u16()
+        let addr = if cfg.host == "localhost" || cfg.host == "127.0.0.1" {
+            std.sys.SocketAddr.localhost(p)
+        } else {
+            let parsed: Result<std.sys.SocketAddr, std.Malformed> = try { std.sys.SocketAddr.parse("${cfg.host}:${u64_to_str(p.to_u64())}")? }
+            match parsed { .Ok(a) => a, .Err(_) => std.sys.SocketAddr.localhost(p) }
+        }
+        let listen_res: Result<std.os.Fd, std.sys.IoError> = try { std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 128, reuse_addr: true })? }
+        match listen_res {
+            .Ok(listener) => {
+                let actual_port = p
+                let cfg2 = cfg.clone()
+                let st = state_new(cfg2, dir.clone(), backup_dir.clone())
+                st.cfg.port = actual_port
+                slog("ok", "server http://${cfg.host}:${u64_to_str(actual_port.to_u64())}/", st.cfg.verbose, st.cfg.timestamps)
+                if st.cfg.lr_enabled {
+                    slog("ok", "live reload enabled (polling at /__p5d_reload; hybrid client attempts ws://${cfg.host}:${u64_to_str(st.cfg.lr_port.to_u64())}/)", st.cfg.verbose, st.cfg.timestamps)
+                } else {
+                    slog("debug", "live reload disabled", st.cfg.verbose, st.cfg.timestamps)
+                }
+
+                let watch_state = watch_new()
+                let (ws2, _changes0) = watcher_poll(watch_state, dir.clone(), st.cfg.lr_ex.clone(), st.cfg.lr_ext.clone())
+                let ws = ws2
+
+                while true {
+                    let a_res: Result<std.os.Fd, std.sys.IoError> = try { std.sys.Net.accept(listener)? }
+                    match a_res {
+                        .Ok(fd) => {
+                            // poll watcher so reload endpoint sees fresh seq
+                            let ex = st.cfg.lr_ex.clone()
+                            let ext = st.cfg.lr_ext.clone()
+                            let wdir = st.dir.clone()
+                            let (ws_next, changed) = watcher_poll(ws, wdir, ex, ext)
+                            ws = ws_next
+                            let reload = changed.len() > 0
+                            let ci: u64 = 0
+                            while ci < changed.len() {
+                                let p = changed[ci].clone()
+                                let name = basename(p)
+                                if is_protected_name(name) {
+                                    sync_protected_backup(st.dir.clone(), st.backup_dir.clone(), name)
+                                }
+                                ci += 1
+                            }
+                            let protected: Vec<str> = ["p5.json", "sketch.js", "index.html"]
+                            let pi: u64 = 0
+                            while pi < protected.len() {
+                                let pname = protected[pi].clone()
+                                let ppath = path_join(st.dir.clone(), pname.clone())
+                                if !file_exists(ppath) {
+                                    let has_backup = file_exists(protected_backup_path(st.backup_dir.clone(), pname.clone()))
+                                    if has_backup || pname == "p5.json" || pname == "sketch.js" || pname == "index.html" {
+                                        if restore_protected_file(st.dir.clone(), st.backup_dir.clone(), pname.clone()) {
+                                            slog("warn", "restored deleted ${pname}", st.cfg.verbose, st.cfg.timestamps)
+                                            reload = true
+                                            sync_protected_backup(st.dir.clone(), st.backup_dir.clone(), pname)
+                                        }
+                                    }
+                                }
+                                pi += 1
+                            }
+                            if reload {
+                                st.reload_seq = st.reload_seq + 1
+                            }
+
+                            let req_opt = read_http_request(fd)
+                            match req_opt {
+                                .None => { let _ = try std.sys.Net.shutdown_write(fd) },
+                                .Some(req) => {
+                                    if req.method == "OPTIONS" {
+                                        let _ = try http_write_cors_preflight(fd)
+                                    } else {
+                                        let sdir = st.dir.clone()
+                                        let sbackup = st.backup_dir.clone()
+                                        let lr_port = st.cfg.lr_port
+                                        let inj_console = st.inj_console.clone()
+                                        let inj_lr = st.inj_lr.clone()
+                                        let lr_enabled = st.cfg.lr_enabled
+                                        let method_path = req.path.clone()
+                                        let (status, ct, body, _stream) = handle_api(req, mut st, lr_port)
+                                        if status == 0u16 {
+                                            serve_file_path(fd, sdir, sbackup, method_path, lr_port, inj_console, inj_lr, lr_enabled)
+                                        } else {
+                                            let _ = try http_write_text(fd, status, ct, body)
+                                        }
+                                    }
+                                },
+                            }
+                            std.sys.Net.close_quiet(move fd)
+                        },
+                        .Err(_) => {
+                            // keep serving
+                        },
+                    }
+                }
+
+                std.sys.Net.close_quiet(move listener)
+                cleanup_backup_dir(st.backup_dir.clone())
+                started = true
+            },
+            .Err(_) => {
+                tries += 1
+            },
+        }
+    }
+
+    if !started {
+        std.sys.Stdio.eprintln("❌ error   could not bind server on ${cfg.host}:${u64_to_str(cfg.port.to_u64())}")
+        cleanup_backup_dir(backup_dir)
+        return 1u8
+    }
+    0u8
+}
