@@ -320,8 +320,6 @@ struct P5State {
     cfg: Cfg,
     dir: str,
     backup_dir: str,
-    inj_console: str,
-    inj_lr: str,
     console: Vec<ConsoleLine>,
     console_max: u64,
     console_seq: u64,
@@ -336,8 +334,6 @@ fn state_new(move cfg: Cfg, move dir: str, move backup_dir: str) -> P5State {
         cfg: cfg,
         dir: dir,
         backup_dir: backup_dir,
-        inj_console: asset_console_js(),
-        inj_lr: asset_livereload_js(),
         console: [],
         console_max: 1000,
         console_seq: 0,
@@ -852,7 +848,7 @@ fn replace_html_title(html: str, title: str) -> str {
     }
 }
 
-fn inject_html(html: str, dir: str, lr_port: u16, inj_console: str, inj_lr: str, lr_enabled: bool) -> str needs { std.sys.Fs } {
+fn inject_html(html: str, dir: str, lr_enabled: bool) -> str needs { std.sys.Fs } {
     let out = html.clone()
     // title replacement from p5.json (matches original behavior)
     let cfg_text = read_file_text(path_join(dir, "p5.json")) ?? ""
@@ -866,7 +862,7 @@ fn inject_html(html: str, dir: str, lr_port: u16, inj_console: str, inj_lr: str,
             .Err(_) => (),
         }
     }
-    let console_inj = "<script>window.__P5_CDP_ACTIVE = false;</script><script>${inj_console}</script>"
+    let console_inj = "<script>window.__P5_CDP_ACTIVE=window.__P5_CDP_ACTIVE||false;</script><script src=\"/__p5d/console.js\"></script>"
     // inject after <head...>
     let head_pos = find_substr_ci(out, "<head")
     match head_pos {
@@ -887,9 +883,8 @@ fn inject_html(html: str, dir: str, lr_port: u16, inj_console: str, inj_lr: str,
             out = "${console_inj}${out}"
         },
     }
-    if lr_enabled && inj_lr.len() > 0 {
-        let lr_script = inj_lr.replace("__LR_PORT__", u64_to_str(lr_port.to_u64()))
-        let lr_tag = "<script>${lr_script}</script>"
+    if lr_enabled {
+        let lr_tag = "<script src=\"/__p5d/livereload.js\"></script>"
         let body_pos = find_substr_ci(out, "</body>")
         match body_pos {
             .Some(bp) => {
@@ -940,7 +935,7 @@ fn find_substr_ci(s: str, needle: str) -> Option<u64> {
 
 // ── static response serving ────────────────────────────────────────────────
 
-fn serve_file_path(fd: std.os.Fd, dir: str, backup_dir: str, req_path: str, lr_port: u16, inj_console: str, inj_lr: str, lr_enabled: bool) needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process } {
+fn serve_file_path(fd: std.os.Fd, dir: str, backup_dir: str, req_path: str, lr_enabled: bool) needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let path = req_path.clone()
     let rel = match sanitize_rel_path(path) {
         .Some(r) => r,
@@ -968,7 +963,7 @@ fn serve_file_path(fd: std.os.Fd, dir: str, backup_dir: str, req_path: str, lr_p
         // Persist generated index so it can be backed up/protected.
         write_file_text(fp, html.clone())
         sync_protected_backup(dir.clone(), backup_dir.clone(), "index.html")
-        let out = inject_html(html, dir.clone(), lr_port, inj_console, inj_lr, lr_enabled)
+        let out = inject_html(html, dir.clone(), lr_enabled)
         let _ = try http_write_text(fd, 200u16, "text/html", out)
         return
     }
@@ -1049,7 +1044,7 @@ fn serve_file_path(fd: std.os.Fd, dir: str, backup_dir: str, req_path: str, lr_p
             let ct = mime_for(fp)
             if ends_with(fp, ".html") {
                 let html = std.text.from_utf8_lossy(b.view_of())
-                let out = inject_html(html, dir.clone(), lr_port, inj_console, inj_lr, lr_enabled)
+                let out = inject_html(html, dir.clone(), lr_enabled)
                 let _ = try http_write_text(fd, 200u16, "text/html", out)
             } else {
                 let _ = try http_write_response(fd, 200u16, ct, b.view_of(), "")
@@ -1613,7 +1608,14 @@ fn cdp_eval(ws_url: str, expr: str) -> (bool, str) needs { std.sys.Net, std.sys.
     (false, "{\"error\":\"CDP timeout waiting for evaluate response\"}")
 }
 
-fn handle_api(req: HttpReq, mut st: P5State, lr_port: u16) -> (u16, str, str, bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net } {
+fn read_inject_asset(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let root = find_plugin_root()
+    let p = path_join(path_join(path_join(root, "assets"), "inject"), name)
+    if file_exists(p) { return read_file_text(p) ?? "" }
+    ""
+}
+
+fn handle_api(req: HttpReq, mut st: P5State, lr_port: u16) -> (u16, str, str, bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Env } {
     // returns (status, content_type, body, is_stream_console)
     let method = req.method.clone()
     let path = req.path.clone()
@@ -1630,6 +1632,17 @@ fn handle_api(req: HttpReq, mut st: P5State, lr_port: u16) -> (u16, str, str, bo
     if method == "GET" && path == "/__p5d_reload" {
         let b = "{\"seq\":${u64_to_str(st.reload_seq)}}"
         return (200u16, "application/json", b, false)
+    }
+
+    if method == "GET" && path == "/__p5d/console.js" {
+        let js = read_inject_asset("console.js")
+        return (200u16, "application/javascript; charset=utf-8", js, false)
+    }
+
+    if method == "GET" && path == "/__p5d/livereload.js" {
+        let js0 = read_inject_asset("livereload.js")
+        let js = js0.replace("__LR_PORT__", u64_to_str(lr_port.to_u64()))
+        return (200u16, "application/javascript; charset=utf-8", js, false)
     }
 
     if method == "POST" && path == "/api/console/log" {
@@ -1849,7 +1862,7 @@ fn find_plugin_root() -> str needs { std.sys.Env, std.sys.Fs } {
 }
 
 fn read_p5_dts_source(sketch_dir: str) -> str needs { std.sys.Env, std.sys.Fs } {
-    // prefer sketch-local copy, then plugin root assets, then embedded (generated) fallback
+    // prefer sketch-local copy, then plugin root assets
     let local = path_join(path_join(path_join(sketch_dir, "assets"), "types"), "p5.d.ts")
     if file_exists(local) {
         return read_file_text(local) ?? ""
@@ -1859,7 +1872,7 @@ fn read_p5_dts_source(sketch_dir: str) -> str needs { std.sys.Env, std.sys.Fs } 
     if file_exists(cand) {
         return read_file_text(cand) ?? ""
     }
-    embedded_p5_dts()
+    ""
 }
 
 fn is_ident_start(b: u8) -> bool {
@@ -2053,25 +2066,24 @@ fn ensure_sketch_essentials(dir: str) needs { std.sys.Fs, std.sys.Env } {
     let types_dir = path_join(assets_dir, "types")
     ensure_dir(types_dir)
     let p5_dts_dest = path_join(types_dir, "p5.d.ts")
-    // source p5.d.ts: prefer plugin-root asset on disk, else embedded fallback (generated from assets/types/p5.d.ts)
+    // source p5.d.ts: prefer plugin-root asset on disk, then sketch-local copy
     let root = find_plugin_root()
     let p5_src = path_join(path_join(path_join(root, "assets"), "types"), "p5.d.ts")
     if !file_exists(p5_dts_dest) {
         if file_exists(p5_src) {
             let src_txt = read_file_text(p5_src) ?? ""
             if src_txt.len() > 0 { write_file_text(p5_dts_dest, src_txt) }
-        } else {
-            let embedded = embedded_p5_dts()
-            if embedded.len() > 0 { write_file_text(p5_dts_dest, embedded) }
         }
     }
     // generate global.d.ts from p5.d.ts (parity with Rust generator; no hardcoded types)
     let global_dts_dest = path_join(types_dir, "global.d.ts")
     let p5_for_gen = if file_exists(p5_dts_dest) { p5_dts_dest.clone() } else { p5_src.clone() }
-    let p5_txt = if file_exists(p5_for_gen) { read_file_text(p5_for_gen) ?? "" } else { embedded_p5_dts() }
-    if p5_txt.len() > 0 {
-        let global_txt = generate_global_dts_from_p5(p5_txt)
-        write_file_text(global_dts_dest, global_txt)
+    if file_exists(p5_for_gen) {
+        let p5_txt = read_file_text(p5_for_gen) ?? ""
+        if p5_txt.len() > 0 {
+            let global_txt = generate_global_dts_from_p5(p5_txt)
+            write_file_text(global_dts_dest, global_txt)
+        }
     }
 }
 
@@ -2502,7 +2514,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net,
                                 let watch_state = watch_new(); let (ws2, _changes0) = watcher_poll(watch_state, dir.clone(), st.cfg.lr_ex.clone(), st.cfg.lr_ext.clone()); let ws = ws2
                                 while true {
                                     let a_res: Result<std.os.Fd, std.sys.IoError> = try { std.sys.Net.accept(listener)? }
-                                    match a_res { .Ok(fd) => { let ex = st.cfg.lr_ex.clone(); let ext = st.cfg.lr_ext.clone(); let wdir = st.dir.clone(); let (ws_next, changed) = watcher_poll(ws, wdir, ex, ext); ws = ws_next; if changed.len() > 0 { st.reload_seq = st.reload_seq + 1 }; let req_opt = read_http_request(fd); match req_opt { .None => { let _ = try std.sys.Net.shutdown_write(fd) }, .Some(req) => { if req.method == "OPTIONS" { let _ = try http_write_cors_preflight(fd) } else { let sdir = st.dir.clone(); let sbackup = st.backup_dir.clone(); let lr_port = st.cfg.lr_port; let inj_console = st.inj_console.clone(); let inj_lr = st.inj_lr.clone(); let lr_enabled = st.cfg.lr_enabled; let method_path = req.path.clone(); let (status, ct, body, _stream) = handle_api(req, mut st, lr_port); if status == 0u16 { serve_file_path(fd, sdir, sbackup, method_path, lr_port, inj_console, inj_lr, lr_enabled) } else { let _ = try http_write_text(fd, status, ct, body) } } } }; std.sys.Net.close_quiet(move fd) }, .Err(_) => (), }
+                                    match a_res { .Ok(fd) => { let ex = st.cfg.lr_ex.clone(); let ext = st.cfg.lr_ext.clone(); let wdir = st.dir.clone(); let (ws_next, changed) = watcher_poll(ws, wdir, ex, ext); ws = ws_next; if changed.len() > 0 { st.reload_seq = st.reload_seq + 1 }; let req_opt = read_http_request(fd); match req_opt { .None => { let _ = try std.sys.Net.shutdown_write(fd) }, .Some(req) => { if req.method == "OPTIONS" { let _ = try http_write_cors_preflight(fd) } else { let sdir = st.dir.clone(); let sbackup = st.backup_dir.clone(); let lr_port = st.cfg.lr_port; let lr_enabled = st.cfg.lr_enabled; let method_path = req.path.clone(); let (status, ct, body, _stream) = handle_api(req, mut st, lr_port); if status == 0u16 { serve_file_path(fd, sdir, sbackup, method_path, lr_enabled) } else { let _ = try http_write_text(fd, status, ct, body) } } } }; std.sys.Net.close_quiet(move fd) }, .Err(_) => (), }
                                 }
                                 std.sys.Net.close_quiet(move listener); cleanup_backup_dir(st.backup_dir.clone()); return 0u8
                             },
@@ -2518,7 +2530,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net,
                         let watch_state = watch_new(); let (ws2, _changes0) = watcher_poll(watch_state, dir.clone(), st.cfg.lr_ex.clone(), st.cfg.lr_ext.clone()); let ws = ws2
                         while true {
                             let a_res: Result<std.os.Fd, std.sys.IoError> = try { std.sys.Net.accept(listener)? }
-                            match a_res { .Ok(fd) => { let ex = st.cfg.lr_ex.clone(); let ext = st.cfg.lr_ext.clone(); let wdir = st.dir.clone(); let (ws_next, changed) = watcher_poll(ws, wdir, ex, ext); ws = ws_next; if changed.len() > 0 { st.reload_seq = st.reload_seq + 1 }; let req_opt = read_http_request(fd); match req_opt { .None => { let _ = try std.sys.Net.shutdown_write(fd) }, .Some(req) => { if req.method == "OPTIONS" { let _ = try http_write_cors_preflight(fd) } else { let sdir = st.dir.clone(); let sbackup = st.backup_dir.clone(); let lr_port = st.cfg.lr_port; let inj_console = st.inj_console.clone(); let inj_lr = st.inj_lr.clone(); let lr_enabled = st.cfg.lr_enabled; let method_path = req.path.clone(); let (status, ct, body, _stream) = handle_api(req, mut st, lr_port); if status == 0u16 { serve_file_path(fd, sdir, sbackup, method_path, lr_port, inj_console, inj_lr, lr_enabled) } else { let _ = try http_write_text(fd, status, ct, body) } } } }; std.sys.Net.close_quiet(move fd) }, .Err(_) => (), }
+                            match a_res { .Ok(fd) => { let ex = st.cfg.lr_ex.clone(); let ext = st.cfg.lr_ext.clone(); let wdir = st.dir.clone(); let (ws_next, changed) = watcher_poll(ws, wdir, ex, ext); ws = ws_next; if changed.len() > 0 { st.reload_seq = st.reload_seq + 1 }; let req_opt = read_http_request(fd); match req_opt { .None => { let _ = try std.sys.Net.shutdown_write(fd) }, .Some(req) => { if req.method == "OPTIONS" { let _ = try http_write_cors_preflight(fd) } else { let sdir = st.dir.clone(); let sbackup = st.backup_dir.clone(); let lr_port = st.cfg.lr_port; let lr_enabled = st.cfg.lr_enabled; let method_path = req.path.clone(); let (status, ct, body, _stream) = handle_api(req, mut st, lr_port); if status == 0u16 { serve_file_path(fd, sdir, sbackup, method_path, lr_enabled) } else { let _ = try http_write_text(fd, status, ct, body) } } } }; std.sys.Net.close_quiet(move fd) }, .Err(_) => (), }
                         }
                         std.sys.Net.close_quiet(move listener); cleanup_backup_dir(st.backup_dir.clone()); return 0u8
                     },
@@ -2594,9 +2606,9 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net,
                                     .Some(req) => {
                                         if req.method == "OPTIONS" { let _ = try http_write_cors_preflight(fd) }
                                         else {
-                                            let sdir = st.dir.clone(); let sbackup = st.backup_dir.clone(); let lr_port = st.cfg.lr_port; let inj_console = st.inj_console.clone(); let inj_lr = st.inj_lr.clone(); let lr_enabled = st.cfg.lr_enabled; let method_path = req.path.clone()
+                                            let sdir = st.dir.clone(); let sbackup = st.backup_dir.clone(); let lr_port = st.cfg.lr_port; let lr_enabled = st.cfg.lr_enabled; let method_path = req.path.clone()
                                             let (status, ct, body, _stream) = handle_api(req, mut st, lr_port)
-                                            if status == 0u16 { serve_file_path(fd, sdir, sbackup, method_path, lr_port, inj_console, inj_lr, lr_enabled) }
+                                            if status == 0u16 { serve_file_path(fd, sdir, sbackup, method_path, lr_enabled) }
                                             else { let _ = try http_write_text(fd, status, ct, body) }
                                         }
                                     },
