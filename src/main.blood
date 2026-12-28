@@ -2201,63 +2201,29 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net,
     let args = std.os.args()
     let bare = args.len() == 0
     let cmd = arg0(args, 0)
-
-    if cmd == "init" || cmd == "new" {
-        do_init(args)
-        return 0u8
-    }
-    if cmd == "-h" || cmd == "--help" || cmd == "help" {
-        std.sys.Stdio.write_out(help_text()) catch { _ => () }
-        return 0u8
-    }
-    if cmd == "-V" || cmd == "--version" || cmd == "version" {
-        std.sys.Stdio.write_out("p5d ${version()}\n") catch { _ => () }
-        return 0u8
-    }
-
-    let args2 = if cmd == "serve" {
-        let out: Vec<str> = []
-        let i: u64 = 1
-        while i < args.len() { out.push(args[i].clone()); i += 1 }
-        out
-    } else {
-        args
-    }
-
+    if cmd == "init" || cmd == "new" { do_init(args); return 0u8 }
+    if cmd == "-h" || cmd == "--help" || cmd == "help" { std.sys.Stdio.write_out(help_text()) catch { _ => () }; return 0u8 }
+    if cmd == "-V" || cmd == "--version" || cmd == "version" { std.sys.Stdio.write_out("p5d ${version()}\n") catch { _ => () }; return 0u8 }
+    let args2 = if cmd == "serve" { let out: Vec<str> = []; let i: u64 = 1; while i < args.len() { out.push(args[i].clone()); i += 1 }; out } else { args }
     let cfg = parse_args(args2)
-
-    let dir = match cfg.dir {
-        .Some(d) => d,
-        .None => ".",
-    }
-
+    let dir = match cfg.dir { .Some(d) => d, .None => "." }
     let is_sketchspace = file_exists(path_join(dir, "p5.json")) || file_exists(path_join(dir, "sketch.js"))
-    if !bare || is_sketchspace {
-        ensure_sketch_essentials(dir)
-    }
-
+    if !bare || is_sketchspace { ensure_sketch_essentials(dir) }
     let backup_dir = make_backup_dir()
     ensure_dir(backup_dir)
     let _ = restore_protected_file(dir.clone(), backup_dir.clone(), "p5.json")
     let _ = restore_protected_file(dir.clone(), backup_dir.clone(), "sketch.js")
     let _ = restore_protected_file(dir.clone(), backup_dir.clone(), "index.html")
     seed_protected_backups(dir.clone(), backup_dir.clone())
-
     std.sys.Stdio.write_out("🌸 p5d    A friendly daemon for reloading and debugging your sketches\n") catch { _ => () }
-    if cfg.verbose {
-        slog("info", "verbose logging enabled", cfg.verbose, cfg.timestamps)
-    }
+    if cfg.verbose { slog("info", "verbose logging enabled", cfg.verbose, cfg.timestamps) }
     slog("debug", "serving directory: ${dir}", cfg.verbose, cfg.timestamps)
-
-    // bind main port (try successive ports)
     let port = cfg.port
     let tries: u64 = 0
     let started = false
     while tries < 20 && !started {
         let p = (port.to_u64() + tries).to_u16()
-        let addr = if cfg.host == "localhost" || cfg.host == "127.0.0.1" {
-            std.sys.SocketAddr.localhost(p)
-        } else {
+        let addr = if cfg.host == "localhost" || cfg.host == "127.0.0.1" { std.sys.SocketAddr.localhost(p) } else {
             let parsed: Result<std.sys.SocketAddr, std.Malformed> = try { std.sys.SocketAddr.parse("${cfg.host}:${u64_to_str(p.to_u64())}")? }
             match parsed { .Ok(a) => a, .Err(_) => std.sys.SocketAddr.localhost(p) }
         }
@@ -2269,102 +2235,58 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net,
                 let st = state_new(cfg2, dir.clone(), backup_dir.clone())
                 st.cfg.port = actual_port
                 slog("ok", "server http://${cfg.host}:${u64_to_str(actual_port.to_u64())}/", st.cfg.verbose, st.cfg.timestamps)
-                if st.cfg.lr_enabled {
-                    slog("ok", "live reload enabled (polling at /__p5d_reload; hybrid client attempts ws://${cfg.host}:${u64_to_str(st.cfg.lr_port.to_u64())}/)", st.cfg.verbose, st.cfg.timestamps)
-                } else {
-                    slog("debug", "live reload disabled", st.cfg.verbose, st.cfg.timestamps)
-                }
-
+                if st.cfg.lr_enabled { slog("ok", "live reload enabled (polling at /__p5d_reload; hybrid client attempts ws://${cfg.host}:${u64_to_str(st.cfg.lr_port.to_u64())}/)", st.cfg.verbose, st.cfg.timestamps) }
+                else { slog("debug", "live reload disabled", st.cfg.verbose, st.cfg.timestamps) }
                 let watch_state = watch_new()
                 let (ws2, _changes0) = watcher_poll(watch_state, dir.clone(), st.cfg.lr_ex.clone(), st.cfg.lr_ext.clone())
                 let ws = ws2
-
                 while true {
                     let a_res: Result<std.os.Fd, std.sys.IoError> = try { std.sys.Net.accept(listener)? }
                     match a_res {
                         .Ok(fd) => {
-                            // poll watcher so reload endpoint sees fresh seq
-                            let ex = st.cfg.lr_ex.clone()
-                            let ext = st.cfg.lr_ext.clone()
-                            let wdir = st.dir.clone()
-                            let (ws_next, changed) = watcher_poll(ws, wdir, ex, ext)
-                            ws = ws_next
+                            let ex = st.cfg.lr_ex.clone(); let ext = st.cfg.lr_ext.clone(); let wdir = st.dir.clone()
+                            let (ws_next, changed) = watcher_poll(ws, wdir, ex, ext); ws = ws_next
                             let reload = changed.len() > 0
                             let ci: u64 = 0
-                            while ci < changed.len() {
-                                let p = changed[ci].clone()
-                                let name = basename(p)
-                                if is_protected_name(name) {
-                                    sync_protected_backup(st.dir.clone(), st.backup_dir.clone(), name)
-                                }
-                                ci += 1
-                            }
+                            while ci < changed.len() { let pth = changed[ci].clone(); let name = basename(pth); if is_protected_name(name) { sync_protected_backup(st.dir.clone(), st.backup_dir.clone(), name) }; ci += 1 }
                             let protected: Vec<str> = ["p5.json", "sketch.js", "index.html"]
                             let pi: u64 = 0
                             while pi < protected.len() {
-                                let pname = protected[pi].clone()
-                                let ppath = path_join(st.dir.clone(), pname.clone())
+                                let pname = protected[pi].clone(); let ppath = path_join(st.dir.clone(), pname.clone())
                                 if !file_exists(ppath) {
                                     let has_backup = file_exists(protected_backup_path(st.backup_dir.clone(), pname.clone()))
                                     if has_backup || pname == "p5.json" || pname == "sketch.js" || pname == "index.html" {
-                                        if restore_protected_file(st.dir.clone(), st.backup_dir.clone(), pname.clone()) {
-                                            slog("warn", "restored deleted ${pname}", st.cfg.verbose, st.cfg.timestamps)
-                                            reload = true
-                                            sync_protected_backup(st.dir.clone(), st.backup_dir.clone(), pname)
-                                        }
+                                        if restore_protected_file(st.dir.clone(), st.backup_dir.clone(), pname.clone()) { slog("warn", "restored deleted ${pname}", st.cfg.verbose, st.cfg.timestamps); reload = true; sync_protected_backup(st.dir.clone(), st.backup_dir.clone(), pname) }
                                     }
                                 }
                                 pi += 1
                             }
-                            if reload {
-                                st.reload_seq = st.reload_seq + 1
-                            }
-
+                            if reload { st.reload_seq = st.reload_seq + 1 }
                             let req_opt = read_http_request(fd)
                             match req_opt {
                                 .None => { let _ = try std.sys.Net.shutdown_write(fd) },
                                 .Some(req) => {
-                                    if req.method == "OPTIONS" {
-                                        let _ = try http_write_cors_preflight(fd)
-                                    } else {
-                                        let sdir = st.dir.clone()
-                                        let sbackup = st.backup_dir.clone()
-                                        let lr_port = st.cfg.lr_port
-                                        let inj_console = st.inj_console.clone()
-                                        let inj_lr = st.inj_lr.clone()
-                                        let lr_enabled = st.cfg.lr_enabled
-                                        let method_path = req.path.clone()
+                                    if req.method == "OPTIONS" { let _ = try http_write_cors_preflight(fd) }
+                                    else {
+                                        let sdir = st.dir.clone(); let sbackup = st.backup_dir.clone(); let lr_port = st.cfg.lr_port; let inj_console = st.inj_console.clone(); let inj_lr = st.inj_lr.clone(); let lr_enabled = st.cfg.lr_enabled; let method_path = req.path.clone()
                                         let (status, ct, body, _stream) = handle_api(req, mut st, lr_port)
-                                        if status == 0u16 {
-                                            serve_file_path(fd, sdir, sbackup, method_path, lr_port, inj_console, inj_lr, lr_enabled)
-                                        } else {
-                                            let _ = try http_write_text(fd, status, ct, body)
-                                        }
+                                        if status == 0u16 { serve_file_path(fd, sdir, sbackup, method_path, lr_port, inj_console, inj_lr, lr_enabled) }
+                                        else { let _ = try http_write_text(fd, status, ct, body) }
                                     }
                                 },
                             }
                             std.sys.Net.close_quiet(move fd)
                         },
-                        .Err(_) => {
-                            // keep serving
-                        },
+                        .Err(_) => (),
                     }
                 }
-
                 std.sys.Net.close_quiet(move listener)
                 cleanup_backup_dir(st.backup_dir.clone())
                 started = true
             },
-            .Err(_) => {
-                tries += 1
-            },
+            .Err(_) => { tries += 1 },
         }
     }
-
-    if !started {
-        std.sys.Stdio.eprintln("❌ error   could not bind server on ${cfg.host}:${u64_to_str(cfg.port.to_u64())}")
-        cleanup_backup_dir(backup_dir)
-        return 1u8
-    }
+    if !started { std.sys.Stdio.eprintln("❌ error   could not bind server on ${cfg.host}:${u64_to_str(cfg.port.to_u64())}"); cleanup_backup_dir(backup_dir); return 1u8 }
     0u8
 }
