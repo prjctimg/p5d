@@ -2,7 +2,7 @@ namespace p5d
 
 // ── version / defaults ─────────────────────────────────────────────────────
 
-fn version() -> str { "0.1.5" }
+fn version() -> str { "0.2.0" }
 
 fn default_sketch_js() -> str {
     "function setup() {\n  createCanvas(400, 400);\n}\n\nfunction draw() {\n  background(220);\n  circle(mouseX, mouseY, 50);\n}\n"
@@ -1784,7 +1784,253 @@ fn handle_api(req: HttpReq, mut st: P5State, lr_port: u16) -> (u16, str, str, bo
 
 
 
-fn ensure_sketch_essentials(dir: str) needs { std.sys.Fs } {
+fn path_dirname(p: str) -> str {
+    // manual rfind for '/'
+    let i: i64 = (p.len().to_i64()) - 1
+    let found: i64 = -1
+    while i >= 0 {
+        if p.byte(i.to_u64()) == 47u8 { found = i; break }
+        i -= 1
+    }
+    if found < 0 { return ".".clone() }
+    let k = found.to_u64()
+    if k == 0 { "/".clone() } else { p[..k].clone() }
+}
+
+fn env_pwd() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("PWD") {
+        .Some(v) => v,
+        .None => ".",
+    }
+}
+
+fn abs_like(p: str) -> str needs { std.sys.Env } {
+    if starts_with(p, "/") { return p.clone() }
+    let cwd = env_pwd()
+    if p == "." { return cwd }
+    path_join(cwd, p)
+}
+
+fn find_plugin_root_from(start: str) -> str needs { std.sys.Fs } {
+    let cur = start.clone()
+    let depth: u64 = 0
+    while depth < 10 {
+        let cand = path_join(cur.clone(), "assets/types/p5.d.ts")
+        if file_exists(cand) { return cur.clone() }
+        let parent = path_dirname(cur.clone())
+        if parent == cur || parent == "" { break }
+        cur = parent
+        depth += 1
+    }
+    "".clone()
+}
+
+fn find_plugin_root() -> str needs { std.sys.Env, std.sys.Fs } {
+    // 1) cwd (PWD) and its parents
+    let cwd = env_pwd()
+    let r1 = find_plugin_root_from(cwd.clone())
+    if r1 != "" { return r1 }
+    // 2) argv[0] dir and parents (works for repo/bin layouts and installed layouts)
+    let args = std.os.args()
+    if args.len() > 0 {
+        let a0 = args[0].clone()
+        if contains_str(a0, "/") {
+            let exe_dir = path_dirname(abs_like(a0))
+            let r2 = find_plugin_root_from(exe_dir.clone())
+            if r2 != "" { return r2 }
+            // common install layout: <prefix>/bin/p5d -> <prefix>/share/p5d/assets/...
+            let share = path_join(path_join(path_dirname(exe_dir.clone()), "share"), "p5d")
+            if file_exists(path_join(share.clone(), "assets/types/p5.d.ts")) { return share }
+        }
+    }
+    // 3) relative "." fallback
+    if file_exists("assets/types/p5.d.ts") { return ".".clone() }
+    cwd
+}
+
+fn read_p5_dts_source(sketch_dir: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    // prefer sketch-local copy, then plugin root assets, then embedded (generated) fallback
+    let local = path_join(path_join(path_join(sketch_dir, "assets"), "types"), "p5.d.ts")
+    if file_exists(local) {
+        return read_file_text(local) ?? ""
+    }
+    let root = find_plugin_root()
+    let cand = path_join(path_join(path_join(root, "assets"), "types"), "p5.d.ts")
+    if file_exists(cand) {
+        return read_file_text(cand) ?? ""
+    }
+    embedded_p5_dts()
+}
+
+fn is_ident_start(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 36u8
+}
+fn is_ident_char(b: u8) -> bool {
+    is_ident_start(b) || (b >= 48u8 && b <= 57u8)
+}
+
+fn trim_left_spaces(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 32u8 || b == 9u8 || b == 13u8 { i += 1 } else { break }
+    }
+    s[i..].clone()
+}
+
+fn trim_spaces(s: str) -> str {
+    let t = trim_left_spaces(s)
+    // trim right
+    if t.len() == 0 { return t }
+    let end = t.len()
+    while end > 0 {
+        let b = t.byte(end - 1)
+        if b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8 { end -= 1 } else { break }
+    }
+    t[..end].clone()
+}
+
+fn strip_member_qualifier(line: str) -> str {
+    let t = trim_left_spaces(line)
+    let changed = true
+    let cur = t
+    while changed {
+        changed = false
+        let prefixes = ["public ", "private ", "protected ", "static ", "readonly ", "abstract ", "get ", "set "]
+        let pi: u64 = 0
+        while pi < prefixes.len() {
+            let pfx = prefixes[pi]
+            if starts_with(cur, pfx) {
+                cur = trim_left_spaces(cur[pfx.len()..].clone())
+                changed = true
+                break
+            }
+            pi += 1
+        }
+    }
+    cur
+}
+
+fn extract_member_name(line: str) -> str {
+    let t = strip_member_qualifier(line)
+    if t.len() == 0 { return "" }
+    let b0 = t.byte(0)
+    if !is_ident_start(b0) { return "" }
+    let i: u64 = 1
+    while i < t.len() {
+        if is_ident_char(t.byte(i)) { i += 1 } else { break }
+    }
+    let name = t[..i].clone()
+    // next significant char must be (< ? : or whitespace then one of those
+    let j = i
+    while j < t.len() {
+        let b = t.byte(j)
+        if b == 32u8 || b == 9u8 { j += 1 } else { break }
+    }
+    if j >= t.len() { return "" }
+    let next = t.byte(j)
+    if next == 40u8 || next == 60u8 || next == 63u8 || next == 58u8 {
+        return name
+    }
+    ""
+}
+
+fn str_vec_has(items: Vec<str>, needle: str) -> bool {
+    let i: u64 = 0
+    while i < items.len() {
+        if items[i] == needle { return true }
+        i += 1
+    }
+    false
+}
+
+fn push_unique(mut items: Vec<str>, name: str) -> () {
+    let found = false
+    let i: u64 = 0
+    while i < items.len() {
+        if items[i] == name { found = true; break }
+        i += 1
+    }
+    if !found { items.push(name.clone()) }
+}
+
+fn generate_global_dts_from_p5(p5_dts: str) -> str {
+    // find class body
+    let marker = "declare class p5 {"
+    let start_opt = find_substr(p5_dts, marker)
+    let start = match start_opt { .Some(v) => v, .None => return "// p5.d.ts class not found\nexport {};\n" }
+    let rest = p5_dts[start + marker.len()..].clone()
+    // find matching closing brace by depth
+    let depth: i64 = 1
+    let end: u64 = 0
+    let found = false
+    while end < rest.len() {
+        let b = rest.byte(end)
+        if b == 123u8 { depth += 1 }
+        else if b == 125u8 {
+            depth -= 1
+            if depth == 0 { found = true; break }
+        }
+        end += 1
+    }
+    let body = if found { rest[..end].clone() } else { rest }
+
+    let skip: Vec<str> = [
+        "constructor", "P2D", "WEBGL", "WEBGL2", "ARROW", "CROSS", "HAND", "MOVE", "TEXT", "WAIT",
+        "HALF_PI", "PI", "QUARTER_PI", "TAU", "TWO_PI", "DEGREES", "RADIANS",
+        "CORNER", "CORNERS", "RADIUS", "RIGHT", "LEFT", "CENTER", "TOP", "BOTTOM", "BASELINE",
+        "POINTS", "LINES", "LINE_STRIP", "LINE_LOOP", "TRIANGLES", "TRIANGLE_FAN", "TRIANGLE_STRIP",
+        "QUADS", "QUAD_STRIP", "TESS", "CLOSE", "OPEN", "CHORD", "PIE", "PROJECT", "SQUARE", "ROUND",
+        "BEVEL", "MITER", "RGB", "HSB", "HSL", "AUTO", "ALT", "BACKSPACE", "CONTROL", "DELETE",
+        "DOWN_ARROW", "ENTER", "ESCAPE", "LEFT_ARROW", "OPTION", "RETURN", "RIGHT_ARROW", "SHIFT",
+        "TAB", "UP_ARROW", "BLEND", "REMOVE", "ADD", "DARKEST", "LIGHTEST", "DIFFERENCE", "SUBTRACT",
+        "EXCLUSION", "MULTIPLY", "SCREEN", "REPLACE", "OVERLAY", "HARD_LIGHT", "SOFT_LIGHT", "DODGE",
+        "BURN", "THRESHOLD", "GRAY", "OPAQUE", "INVERT", "POSTERIZE", "DILATE", "ERODE", "BLUR",
+        "NORMAL", "ITALIC", "BOLD", "BOLDITALIC", "CHAR", "WORD", "LINEAR", "QUADRATIC", "BEZIER",
+        "CURVE", "STROKE", "FILL", "TEXTURE", "IMMEDIATE", "IMAGE", "NEAREST", "REPEAT", "CLAMP",
+        "MIRROR", "LANDSCAPE", "PORTRAIT", "GRID", "AXES", "LABEL", "FALLBACK", "CONTAIN", "COVER",
+        "UNSIGNED_BYTE", "UNSIGNED_INT", "FLOAT", "HALF_FLOAT",
+        "frameCount", "deltaTime", "focused", "displayWidth", "displayHeight", "windowWidth", "windowHeight",
+        "width", "height", "disableFriendlyErrors", "drawingContext", "deviceOrientation",
+        "accelerationX", "accelerationY", "accelerationZ", "pAccelerationX", "pAccelerationY", "pAccelerationZ",
+        "rotationX", "rotationY", "rotationZ", "pRotationX", "pRotationY", "pRotationZ",
+        "keyIsPressed", "key", "keyCode", "movedX", "movedY", "mouseX", "mouseY", "pmouseX", "pmouseY",
+        "winMouseX", "winMouseY", "pwinMouseX", "pwinMouseY", "mouseButton", "mouseIsPressed", "touches", "pixels",
+    ]
+    let mutable: Vec<str> = [
+        "frameCount", "deltaTime", "focused", "displayWidth", "displayHeight", "windowWidth", "windowHeight",
+        "width", "height", "disableFriendlyErrors", "drawingContext", "deviceOrientation",
+        "accelerationX", "accelerationY", "accelerationZ", "pAccelerationX", "pAccelerationY", "pAccelerationZ",
+        "rotationX", "rotationY", "rotationZ", "pRotationX", "pRotationY", "pRotationZ",
+        "keyIsPressed", "key", "keyCode", "movedX", "movedY", "mouseX", "mouseY", "pmouseX", "pmouseY",
+        "winMouseX", "winMouseY", "pwinMouseX", "pwinMouseY", "mouseButton", "mouseIsPressed", "touches", "pixels",
+        "textFont", "textSize", "textLeading", "textAlign", "textStyle", "textWrap",
+        "rectMode", "ellipseMode", "imageMode", "colorMode", "angleMode", "frameRate",
+    ]
+
+    let out = "// Auto-generated from p5.d.ts: p5.js global mode declarations\nimport type _p5 from \"./p5\";\n\ndeclare global {\n"
+    let seen: Vec<str> = []
+    // iterate lines
+    let i: u64 = 0
+    while i < body.len() {
+        // read line
+        let j = i
+        while j < body.len() && body.byte(j) != 10u8 { j += 1 }
+        let line = body[i..j].clone()
+        let name = extract_member_name(line.clone())
+        if name != "" && name != "constructor" && !starts_with(name, "_") && !str_vec_has(skip, name.clone()) && !str_vec_has(seen, name.clone()) {
+            push_unique(mut seen, name.clone())
+            let decl = if str_vec_has(mutable, name.clone()) { "var" } else { "const" }
+            out.push("  ${decl} ${name}: _p5[\"${name}\"];\n")
+        }
+        i = if j < body.len() { j + 1 } else { j }
+        if i == j { break }
+    }
+    out.push("}\n\nexport {};\n")
+    out
+}
+
+fn ensure_sketch_essentials(dir: str) needs { std.sys.Fs, std.sys.Env } {
     let p5_json = path_join(dir, "p5.json")
     if !file_exists(p5_json) { write_file_text(p5_json, default_p5_json()) }
     let tsconfig = path_join(dir, "tsconfig.json")
@@ -1806,10 +2052,27 @@ fn ensure_sketch_essentials(dir: str) needs { std.sys.Fs } {
     }
     let types_dir = path_join(assets_dir, "types")
     ensure_dir(types_dir)
-    let p5_dts = path_join(types_dir, "p5.d.ts")
-    if !file_exists(p5_dts) { write_file_text(p5_dts, asset_p5_dts()) }
-    let global_dts = path_join(types_dir, "global.d.ts")
-    if !file_exists(global_dts) { write_file_text(global_dts, asset_global_dts()) }
+    let p5_dts_dest = path_join(types_dir, "p5.d.ts")
+    // source p5.d.ts: prefer plugin-root asset on disk, else embedded fallback (generated from assets/types/p5.d.ts)
+    let root = find_plugin_root()
+    let p5_src = path_join(path_join(path_join(root, "assets"), "types"), "p5.d.ts")
+    if !file_exists(p5_dts_dest) {
+        if file_exists(p5_src) {
+            let src_txt = read_file_text(p5_src) ?? ""
+            if src_txt.len() > 0 { write_file_text(p5_dts_dest, src_txt) }
+        } else {
+            let embedded = embedded_p5_dts()
+            if embedded.len() > 0 { write_file_text(p5_dts_dest, embedded) }
+        }
+    }
+    // generate global.d.ts from p5.d.ts (parity with Rust generator; no hardcoded types)
+    let global_dts_dest = path_join(types_dir, "global.d.ts")
+    let p5_for_gen = if file_exists(p5_dts_dest) { p5_dts_dest.clone() } else { p5_src.clone() }
+    let p5_txt = if file_exists(p5_for_gen) { read_file_text(p5_for_gen) ?? "" } else { embedded_p5_dts() }
+    if p5_txt.len() > 0 {
+        let global_txt = generate_global_dts_from_p5(p5_txt)
+        write_file_text(global_dts_dest, global_txt)
+    }
 }
 
 fn make_backup_dir() -> str needs { std.sys.Env, std.sys.Clock } {
@@ -2088,18 +2351,8 @@ fn lr_ws_handshake(fd: std.os.Fd) -> bool needs { std.sys.Net } {
     }
 }
 
-fn lr_ws_broadcast(mut clients: Vec<LrWsClient>, msg: str) -> Vec<LrWsClient> needs { std.sys.Net } {
-    let out: Vec<LrWsClient> = []
-    while clients.len() > 0 {
-        let c = clients.pop() catch { _ => break }
-        let ok = lr_ws_send_text(c.fd, msg)
-        if ok {
-            out.push(c)
-        } else {
-            std.sys.Net.close_quiet(move c.fd)
-        }
-    }
-    out
+fn lr_ws_send_reload(fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    lr_ws_send_text(fd, "{\"type\":\"reload\"}")
 }
 
 // ── CLI / main ─────────────────────────────────────────────────────────────
@@ -2173,7 +2426,7 @@ fn parse_args(args: Vec<str>) -> Cfg {
     cfg
 }
 
-fn do_init(args: Vec<str>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+fn do_init(args: Vec<str>) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let target = "."
     let i: u64 = 0
     while i < args.len() {
@@ -2299,7 +2552,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net,
                     if reload {
                         st.reload_seq = st.reload_seq + 1
                         if lr_active && lr_has_client {
-                            let ok = lr_ws_send_text(lr_client, "{\"type\":\"reload\"}")
+                            let ok = lr_ws_send_reload(lr_client)
                             if !ok {
                                 let dummy_res: Result<std.os.Fd, std.sys.IoError> = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 1, reuse_addr: true })? }
                                 match dummy_res {

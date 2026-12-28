@@ -7,185 +7,209 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to release (e.g. v0.1.0)
+        description: Tag to release (e.g. v0.2.0)
         type: string
         required: false
 
 permissions:
   contents: write
 
+env:
+  BLOOD_VERSION: "0.0.25"
+
 jobs:
-  test:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+      - name: Install Blood
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+          mkdir -p "$HOME/.blood/bin"
+          tar -xzf /tmp/blood.tar.gz -C /tmp
+          BLOOD_BIN="$(find /tmp -type f -name blood -perm -u+x | head -n 1)"
+          cp "$BLOOD_BIN" "$HOME/.blood/bin/blood"
+          chmod +x "$HOME/.blood/bin/blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check
+        env:
+          BLOOD_CC: clang
+        run: |
+          blood --version
+          blood check
 
   build:
-    needs: test
+    needs: check
     runs-on: ${{ matrix.os }}
-    container: ${{ matrix.container }}
-    env:
-      RUSTFLAGS: >-
-        ${{ contains(matrix.platform, 'musl') && '-C target-feature=-crt-static' || '' }}
-        ${{ startsWith(matrix.platform, 'x86_64') && '-C target-cpu=x86-64' || '' }}
-        ${{ matrix.link_override }}
-        ${{ matrix.mold_arg }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-22.04
             platform: x86_64-linux
-            container: debian:12
-            family: debian
-            link_override: -C linker=gcc
-            mold_arg: -C link-arg=-fuse-ld=mold
+            blood_asset: blood-0.0.25-linux-x86_64.tar.gz
+            archive: tar.gz
+            exe: p5d
           - os: ubuntu-24.04-arm
             platform: aarch64-linux
-            container: debian:12
-            family: debian
-            link_override: -C linker=gcc
-            mold_arg: -C link-arg=-fuse-ld=mold
+            blood_asset: blood-0.0.25-linux-arm64.tar.gz
+            archive: tar.gz
+            exe: p5d
           - os: macos-latest
             platform: aarch64-darwin
-            container: null
-            family: macos
-            link_override: null
-            mold_arg: null
-          - os: macos-15-intel
-            platform: x86_64-darwin
-            container: null
-            family: macos
-            link_override: null
-            mold_arg: null
-          - os: ubuntu-22.04
-            platform: x86_64-linux-musl
-            container: null
-            family: musl
-            link_override: -C linker=gcc
-            mold_arg: -C link-arg=-fuse-ld=mold
-          - os: ubuntu-24.04-arm
-            platform: aarch64-linux-musl
-            container: null
-            family: musl
-            link_override: -C linker=gcc
-            mold_arg: -C link-arg=-fuse-ld=mold
+            blood_asset: blood-0.0.25-macos-arm64.tar.gz
+            archive: tar.gz
+            exe: p5d
           - os: windows-latest
             platform: x86_64-windows
-            container: null
-            family: windows
-            link_override: null
-            mold_arg: null
+            blood_asset: blood-0.0.25-windows-x86_64.zip
+            archive: zip
+            exe: p5d.exe
     steps:
-      - name: Bootstrap tooling (Debian 12 container)
-        if: matrix.container == 'debian:12'
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git pkg-config build-essential \
-            cmake clang lld mold
-
-      - name: Install Rust (Debian 12 container)
-        if: matrix.container == 'debian:12'
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
       - uses: actions/checkout@v6
 
-      - name: Cache cargo dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.platform }}
-
-      - name: Install system dependencies (macOS)
-        if: matrix.family == 'macos'
-        run: brew install cmake || true
-
-      - name: Build release binary (native/container)
-        if: matrix.family != 'musl'
-        run: cargo build --release
-
-      - name: Build musl binary (Alpine container)
-        if: matrix.family == 'musl'
-        run: |
-          set -euo pipefail
-          platform="${{ matrix.platform }}"
-          cpu_flag=""
-          if [[ "$platform" == x86_64* ]]; then
-            cpu_flag="-C target-cpu=x86-64"
-          fi
-          docker run --rm \
-            -v "$PWD":/work \
-            -w /work \
-            alpine:3.22 \
-            /bin/sh -ec '
-              apk add --no-cache bash curl build-base cmake pkgconfig clang lld mold git
-              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-              export PATH="$HOME/.cargo/bin:$PATH"
-              export RUSTFLAGS="-C target-feature=-crt-static '"$cpu_flag"' -C linker=gcc -C link-arg=-fuse-ld=mold"
-              cargo build --release
-            '
-
-      - name: Package artifact
+      - name: Install Blood (Unix)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          platform="${{ matrix.platform }}"
-          mkdir -p dist "p5d-${platform}"
-          bin="p5d"
-          if [[ "$platform" == *windows* ]]; then
-            bin="p5d.exe"
-          fi
-          cp "target/release/${bin}" "p5d-${platform}/${bin}"
-          chmod +x "p5d-${platform}/${bin}" 2>/dev/null || true
-          cp LICENSE README.md "p5d-${platform}/" 2>/dev/null || true
-          if [[ "$platform" == *windows* ]]; then
-            (cd dist && 7z a "p5d-${platform}.zip" "../p5d-${platform}" >/dev/null)
-          else
-            tar czf "dist/p5d-${platform}.tar.gz" "p5d-${platform}"
-          fi
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${{ matrix.blood_asset }}" -o /tmp/blood.archive
+          mkdir -p "$HOME/.blood/bin" /tmp/blood-extract
+          tar -xzf /tmp/blood.archive -C /tmp/blood-extract
+          BLOOD_BIN="$(find /tmp/blood-extract -type f \( -name blood -o -name blood-dev \) -perm -u+x | sort | head -n 1)"
+          if [ -z "$BLOOD_BIN" ]; then BLOOD_BIN="$(find /tmp/blood-extract -type f -name blood | head -n 1)"; fi
+          cp "$BLOOD_BIN" "$HOME/.blood/bin/blood"
+          chmod +x "$HOME/.blood/bin/blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install Blood (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/${{ matrix.blood_asset }}"
+          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\blood.zip"
+          Expand-Archive -Path "$env:RUNNER_TEMP\blood.zip" -DestinationPath "$env:RUNNER_TEMP\blood-extract" -Force
+          $bin = Get-ChildItem -Path "$env:RUNNER_TEMP\blood-extract" -Recurse -File | Where-Object { $_.Name -eq 'blood.exe' -or $_.Name -eq 'blood' } | Select-Object -First 1
+          $dest = Join-Path $env:USERPROFILE ".blood\bin"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item $bin.FullName (Join-Path $dest "blood.exe") -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $dest
+
+      - name: Install build deps (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+
+      - name: Show toolchain
+        shell: bash
+        run: |
+          blood --version
+          clang --version || true
+
+      - name: Build (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          BLOOD_CC: clang
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          blood build --release -o "dist/${{ matrix.exe }}"
+          "./dist/${{ matrix.exe }}" --version
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          BLOOD_CC: clang
+        run: |
+          $llvm = "C:\Program Files\LLVM\bin"
+          if (Test-Path $llvm) { $env:PATH = "$llvm;$env:PATH" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          blood build --release -o "dist/${{ matrix.exe }}"
+          & "dist/${{ matrix.exe }}" --version
+
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pkg/p5d
+          cp "dist/${{ matrix.exe }}" pkg/p5d/
+          cp -r assets pkg/p5d/assets
+          cp README.md pkg/p5d/
+          tar -C pkg -czf "p5d-${{ matrix.platform }}.tar.gz" p5d
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path pkg/p5d | Out-Null
+          Copy-Item "dist/${{ matrix.exe }}" "pkg/p5d/"
+          Copy-Item -Recurse assets "pkg/p5d/assets"
+          Copy-Item README.md "pkg/p5d/"
+          Compress-Archive -Path "pkg/p5d/*" -DestinationPath "p5d-${{ matrix.platform }}.zip" -Force
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: p5d-${{ matrix.platform }}
-          path: dist/p5d-${{ matrix.platform }}.*
-          if-no-files-found: error
+          path: |
+            p5d-*.tar.gz
+            p5d-*.zip
 
   release:
-    needs: [test, build]
+    needs: build
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
     steps:
-      - uses: actions/checkout@v6
-      - name: Download artifacts
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          path: dist
           merge-multiple: true
-      - name: Generate checksums
-        run: |
-          cd artifacts
-          sha256sum p5d-*.tar.gz p5d-*.zip > checksums.txt 2>/dev/null || sha256sum p5d-*.tar.gz > checksums.txt
-          ls -lh
-          cat checksums.txt
-      - name: Create or update release
+
+      - name: Resolve tag
+        id: meta
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
-        shell: bash
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+          elif [ -n "${INPUT_TAG:-}" ]; then
+            tag="$INPUT_TAG"
+          else
+            echo "No tag provided" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           set -euo pipefail
           shopt -s nullglob
-          files=(artifacts/p5d-*.tar.gz artifacts/p5d-*.zip artifacts/checksums.txt)
-          args=(--generate-notes)
-          if [[ "$TAG" == *nightly* ]]; then args+=(--prerelease); fi
+          files=(dist/*.tar.gz dist/*.zip)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No release artifacts found" >&2
+            exit 1
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
           else
-            gh release create "$TAG" "${files[@]}" "${args[@]}"
+            if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME:-}" = "$TAG" ]; then
+              gh release create "$TAG" "${files[@]}" --generate-notes
+            else
+              gh release create "$TAG" "${files[@]}" --generate-notes --target "$GITHUB_SHA"
+            fi
           fi
