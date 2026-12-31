@@ -44,24 +44,8 @@
     if (timer) return;
     timer = setTimeout(function() { timer = null; flush(); }, ms);
   }
-  function stk() {
-    try {
-      var s = (new Error()).stack;
-      if (!s) return [];
-      return String(s).split('\n').slice(1).map(function(line) {
-        line = String(line).trim();
-        var m = line.match(/^at\s+(?:(.*?)\s+\()?(.*?):(\d+):(\d+)\)?$/) || line.match(/^(.*?)@(.*?):(\d+):(\d+)$/);
-        if (!m) return null;
-        var fn = (m[1] || '<anon>').trim();
-        if (!fn || fn === 'stk' || fn === 'st' || fn === 'console.log' || fn === 'console.error' || fn === 'console.warn' || fn === 'console.info' || fn === 'console.debug') return null;
-        var url = m[2] || '';
-        if (url.indexOf('/api/console/log') !== -1) return null;
-        return { function: fn, url: url, line: parseInt(m[3], 10) || 0, column: parseInt(m[4], 10) || 0 };
-      }).filter(Boolean).slice(0, 12);
-    } catch (e) { return []; }
-  }
   function st(l, a) {
-    q.push({ type: 'console', level: l, message: fmt(a), source: 'browser', timestamp: new Date().toISOString(), stack: stk() });
+    q.push({ type: 'console', level: l, message: fmt(a), source: 'browser', timestamp: new Date().toISOString() });
     if (q.length >= 20 || l === 'error') { if (timer) { clearTimeout(timer); timer = null; } flush(); }
     else schedule(150);
   }
