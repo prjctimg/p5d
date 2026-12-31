@@ -30,9 +30,9 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
-          mkdir -p "$HOME/.blood/bin"
-          tar -xzf /tmp/blood.tar.gz -C /tmp
-          BLOOD_BIN="$(find /tmp -type f -name blood -perm -u+x | head -n 1)"
+          mkdir -p "$HOME/.blood/bin" /tmp/blood-extract
+          tar -xzf /tmp/blood.tar.gz -C /tmp/blood-extract
+          BLOOD_BIN="$(find /tmp/blood-extract -type f \( -name blood -o -name blood-dev \) | sort | head -n 1)"
           cp "$BLOOD_BIN" "$HOME/.blood/bin/blood"
           chmod +x "$HOME/.blood/bin/blood"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
@@ -81,8 +81,8 @@ jobs:
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${{ matrix.blood_asset }}" -o /tmp/blood.archive
           mkdir -p "$HOME/.blood/bin" /tmp/blood-extract
           tar -xzf /tmp/blood.archive -C /tmp/blood-extract
-          BLOOD_BIN="$(find /tmp/blood-extract -type f \( -name blood -o -name blood-dev \) -perm -u+x | sort | head -n 1)"
-          if [ -z "$BLOOD_BIN" ]; then BLOOD_BIN="$(find /tmp/blood-extract -type f -name blood | head -n 1)"; fi
+          BLOOD_BIN="$(find /tmp/blood-extract -type f -name blood | sort | head -n 1)"
+          if [ -z "$BLOOD_BIN" ]; then BLOOD_BIN="$(find /tmp/blood-extract -type f -name blood-dev | sort | head -n 1)"; fi
           cp "$BLOOD_BIN" "$HOME/.blood/bin/blood"
           chmod +x "$HOME/.blood/bin/blood"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
