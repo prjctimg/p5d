@@ -32,9 +32,9 @@ jobs:
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
           mkdir -p "$HOME/.blood/bin" /tmp/blood-extract
           tar -xzf /tmp/blood.tar.gz -C /tmp/blood-extract
-          BLOOD_BIN="$(find /tmp/blood-extract -type f \( -name blood -o -name blood-dev \) | sort | head -n 1)"
-          cp "$BLOOD_BIN" "$HOME/.blood/bin/blood"
-          chmod +x "$HOME/.blood/bin/blood"
+          cp -r /tmp/blood-extract/. "$HOME/.blood/"
+          if [ -f "$HOME/.blood/blood" ]; then cp "$HOME/.blood/blood" "$HOME/.blood/bin/blood"; fi
+          chmod +x "$HOME/.blood/bin/blood" "$HOME/.blood/blood" 2>/dev/null || true
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Check
         env:
@@ -82,10 +82,9 @@ jobs:
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${{ matrix.blood_asset }}" -o /tmp/blood.archive
           mkdir -p "$HOME/.blood/bin" /tmp/blood-extract
           tar -xzf /tmp/blood.archive -C /tmp/blood-extract
-          BLOOD_BIN="$(find /tmp/blood-extract -type f -name blood | sort | head -n 1)"
-          if [ -z "$BLOOD_BIN" ]; then BLOOD_BIN="$(find /tmp/blood-extract -type f -name blood-dev | sort | head -n 1)"; fi
-          cp "$BLOOD_BIN" "$HOME/.blood/bin/blood"
-          chmod +x "$HOME/.blood/bin/blood"
+          cp -r /tmp/blood-extract/. "$HOME/.blood/"
+          if [ -f "$HOME/.blood/blood" ]; then cp "$HOME/.blood/blood" "$HOME/.blood/bin/blood"; fi
+          chmod +x "$HOME/.blood/bin/blood" "$HOME/.blood/blood" 2>/dev/null || true
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Install Blood (Windows)
@@ -95,10 +94,12 @@ jobs:
           $url = "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/${{ matrix.blood_asset }}"
           Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\blood.zip"
           Expand-Archive -Path "$env:RUNNER_TEMP\blood.zip" -DestinationPath "$env:RUNNER_TEMP\blood-extract" -Force
-          $bin = Get-ChildItem -Path "$env:RUNNER_TEMP\blood-extract" -Recurse -File | Where-Object { $_.Name -eq 'blood.exe' -or $_.Name -eq 'blood' } | Select-Object -First 1
-          $dest = Join-Path $env:USERPROFILE ".blood\bin"
+          $root = Join-Path $env:USERPROFILE ".blood"
+          $dest = Join-Path $root "bin"
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          Copy-Item $bin.FullName (Join-Path $dest "blood.exe") -Force
+          Copy-Item -Path "$env:RUNNER_TEMP\blood-extract\*" -Destination $root -Recurse -Force
+          $bin = Get-ChildItem -Path $root -Recurse -File | Where-Object { $_.Name -eq 'blood.exe' -or $_.Name -eq 'blood' } | Select-Object -First 1
+          if ($bin) { Copy-Item $bin.FullName (Join-Path $dest "blood.exe") -Force }
           Add-Content -Path $env:GITHUB_PATH -Value $dest
 
       - name: Install build deps (Linux)
