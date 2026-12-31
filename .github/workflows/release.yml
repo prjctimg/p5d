@@ -41,6 +41,7 @@ jobs:
           BLOOD_CC: clang
         run: |
           blood --version
+          blood pkg fetch
           blood check
 
   build:
@@ -120,6 +121,7 @@ jobs:
           BLOOD_CC: clang
         run: |
           set -euo pipefail
+          blood pkg fetch
           mkdir -p dist
           blood build --release -o "dist/${{ matrix.exe }}"
           "./dist/${{ matrix.exe }}" --version
@@ -132,6 +134,7 @@ jobs:
         run: |
           $llvm = "C:\Program Files\LLVM\bin"
           if (Test-Path $llvm) { $env:PATH = "$llvm;$env:PATH" }
+          blood pkg fetch
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           blood build --release -o "dist/${{ matrix.exe }}"
           & "dist/${{ matrix.exe }}" --version
