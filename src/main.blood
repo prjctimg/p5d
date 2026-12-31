@@ -2265,19 +2265,28 @@ fn slog(level: str, msg: str, verbose: bool, timestamps: bool) needs { std.sys.S
     }
 }
 
+fn browser_level_emoji(level: str) -> str {
+    let l = ascii_lower(level)
+    if l == "error" || l == "assert" { "❌" }
+    else if l == "warn" || l == "warning" { "⚠️ " }
+    else if l == "debug" { "🔍" }
+    else { "ℹ️ " }
+}
+
 fn browser_level_label(level: str) -> str {
     let l = ascii_lower(level)
-    if l == "error" || l == "assert" { "ERROR" }
-    else if l == "warn" || l == "warning" { "WARN " }
-    else if l == "info" { "INFO " }
-    else if l == "debug" { "DEBUG" }
-    else { "LOG  " }
+    if l == "error" || l == "assert" { "error  " }
+    else if l == "warn" || l == "warning" { "warn   " }
+    else if l == "debug" { "debug  " }
+    else if l == "info" { "info   " }
+    else { "log    " }
 }
 
 fn format_browser_log(level: str, msg: str, timestamps: bool) -> str needs { std.sys.Clock } {
+    let emoji = browser_level_emoji(level)
     let label = browser_level_label(level)
     let prefix = ts_prefix(timestamps)
-    "${prefix}[browser ${label}] ${msg}"
+    "${prefix}${emoji} ${label}${msg}"
 }
 
 // ── watcher ────────────────────────────────────────────────────────────────
