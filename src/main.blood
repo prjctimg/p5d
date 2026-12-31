@@ -636,23 +636,51 @@ fn latest_cached_p5_version() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     if best.len() > 0 { .Some(best) } else { .None }
 }
 
-fn fetch_latest_p5_version_online() -> Option<str> needs { std.sys.Process } {
+fn http_get_text(url: str) -> str needs { std.sys.Process } {
     let cmd = std.sys.command("curl")
     std.sys.arg(mut cmd, "-fsSL")
-    std.sys.arg(mut cmd, "https://registry.npmjs.org/p5/latest")
+    std.sys.arg(mut cmd, url.clone())
     let out_opt: Option<std.sys.Output> = try { .Some(std.sys.Process.run(cmd)?) } catch { _ => .None }
     match out_opt {
-        .None => .None,
-        .Some(out) => {
-            let txt = out.stdout.clone()
-            match (try std.json.Value.parse(txt)) {
-                .Ok(v) => {
-                    let ver = jstr(v, "version")
-                    if ver.len() > 0 { .Some(ver) } else { .None }
-                },
-                .Err(_) => .None,
-            }
+        .Some(out) => { if out.stdout.len() > 0 { return out.stdout.clone() } },
+        .None => (),
+    }
+    let cmd2 = std.sys.command("wget")
+    std.sys.arg(mut cmd2, "-qO-")
+    std.sys.arg(mut cmd2, url)
+    let out2: Option<std.sys.Output> = try { .Some(std.sys.Process.run(cmd2)?) } catch { _ => .None }
+    match out2 {
+        .Some(out) => out.stdout.clone(),
+        .None => "",
+    }
+}
+
+fn http_download_file(url: str, out_path: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-fsSL")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, out_path.clone())
+    std.sys.arg(mut cmd, url.clone())
+    let r: Option<std.sys.Output> = try { .Some(std.sys.Process.run(cmd)?) } catch { _ => .None }
+    match r { .Some(_) => { return true }, .None => () }
+    let cmd2 = std.sys.command("wget")
+    std.sys.arg(mut cmd2, "-q")
+    std.sys.arg(mut cmd2, "-O")
+    std.sys.arg(mut cmd2, out_path)
+    std.sys.arg(mut cmd2, url)
+    let r2: Option<std.sys.Output> = try { .Some(std.sys.Process.run(cmd2)?) } catch { _ => .None }
+    match r2 { .Some(_) => true, .None => false }
+}
+
+fn fetch_latest_p5_version_online() -> Option<str> needs { std.sys.Process } {
+    let txt = http_get_text("https://registry.npmjs.org/p5/latest")
+    if txt.len() == 0 { return .None }
+    match (try std.json.Value.parse(txt)) {
+        .Ok(v) => {
+            let ver = jstr(v, "version")
+            if ver.len() > 0 { .Some(ver) } else { .None }
         },
+        .Err(_) => .None,
     }
 }
 
@@ -666,16 +694,8 @@ fn download_p5_js_to_cache(version: str, dest: str) -> bool needs { std.sys.Fs, 
         match i { .Some(k) => dest[..k].clone(), .None => "." }
     }
     ensure_dir(parent)
-    let cmd = std.sys.command("curl")
-    std.sys.arg(mut cmd, "-fsSL")
-    std.sys.arg(mut cmd, "-o")
-    std.sys.arg(mut cmd, tmp.clone())
-    std.sys.arg(mut cmd, url)
-    let out_opt: Option<std.sys.Output> = try { .Some(std.sys.Process.run(cmd)?) } catch { _ => .None }
-    match out_opt {
-        .None => { let _ = try std.sys.Fs.remove(tmp.clone()); return false },
-        .Some(_) => (),
-    }
+    let ok_dl = http_download_file(url, tmp.clone())
+    if !ok_dl { let _ = try std.sys.Fs.remove(tmp.clone()); return false }
     if !is_valid_p5_js_file(tmp) {
         let _ = try std.sys.Fs.remove(tmp.clone())
         return false
@@ -2087,8 +2107,37 @@ fn ensure_sketch_essentials(dir: str) needs { std.sys.Fs, std.sys.Env } {
     }
 }
 
-fn make_backup_dir() -> str needs { std.sys.Env, std.sys.Clock } {
-    let tmp = std.sys.temp_dir()
+fn env_first(names: Vec<str>) -> str needs { std.sys.Env } {
+    let i: u64 = 0
+    while i < names.len() {
+        let k = names[i].clone()
+        let v = std.sys.Env.var(k)
+        match v {
+            .Some(val) => { if val.len() > 0 { return val } },
+            .None => (),
+        }
+        i += 1
+    }
+    ""
+}
+
+fn temp_base_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    let names: Vec<str> = ["TMPDIR", "TMP", "TEMP"]
+    let from_env = env_first(names)
+    if from_env.len() > 0 { return from_env }
+    let sys = std.sys.temp_dir()
+    if sys.len() > 0 { return sys }
+    let home = env_pwd()
+    if home.len() > 0 && home != "." {
+        let p = path_join(path_join(home, ".cache"), "p5d")
+        ensure_dir(p)
+        return p
+    }
+    "."
+}
+
+fn make_backup_dir() -> str needs { std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    let tmp = temp_base_dir()
     // Best-effort uniqueness (no pid API in Blood std); wall_ns reduces collisions.
     let stamp = i64_to_str(std.time.wall_ns())
     path_join(tmp, "p5d-blood-backup-${stamp}")

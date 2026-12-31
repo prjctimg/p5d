@@ -181,6 +181,14 @@ ARCH=""
 PLATFORM=""
 EXE_SUFFIX=""
 
+is_termux() {
+  [ -n "${TERMUX_VERSION:-}" ] && return 0
+  case "${PREFIX:-}" in
+    *com.termux*) return 0 ;;
+  esac
+  return 1
+}
+
 detect_platform() {
   OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
   case "${OS}" in
@@ -223,6 +231,18 @@ detect_platform() {
   else
     PLATFORM="${ARCH}-linux"
   fi
+
+  # Termux (Android/bionic) is not glibc-compatible. Blood has no native
+  # Termux toolchain yet; use the aarch64-linux build inside proot-distro.
+  if is_termux; then
+    if [ "${ARCH}" = "aarch64" ]; then
+      PLATFORM="aarch64-linux"
+      info "note: Termux detected (bionic). Official p5d builds are glibc aarch64-linux."
+      info "run this binary inside a proot-distro glibc distro (e.g. proot-distro install ubuntu && proot-distro login ubuntu)."
+    else
+      die "Termux is supported only on aarch64 (detected ${ARCH})"
+    fi
+  fi
 }
 
 resolve_latest_stable_tag() {
@@ -242,6 +262,17 @@ install_binary() {
   cp "${src}" "${dest}"
   chmod +x "${dest}" 2>/dev/null || true
   ok "installed ${BIN_NAME}${EXE_SUFFIX} to ${dest}"
+
+  # Install bundled assets (types/inject) so the daemon can find them.
+  local src_dir
+  src_dir="$(cd "$(dirname "${src}")" && pwd)"
+  if [ -d "${src_dir}/assets" ]; then
+    local share_dir="${PREFIX}/share/p5d"
+    mkdir -p "${share_dir}"
+    rm -rf "${share_dir}/assets"
+    cp -r "${src_dir}/assets" "${share_dir}/assets"
+    ok "installed assets to ${share_dir}/assets"
+  fi
 
   case ":${PATH}:" in
     *":${bindir}:"*) ;;

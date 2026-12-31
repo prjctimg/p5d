@@ -36,6 +36,19 @@ blood build --release -o p5d
 
 Requires [Blood](https://blood-lang.org) 0.0.24+ and Clang 16+.
 
+### Termux
+
+Termux runs on Android/bionic (not glibc). The `aarch64-linux` / `aarch64-termux` release builds are glibc aarch64 binaries, so they run on Termux **inside a proot glibc distro** (not directly on the Termux host):
+
+```sh
+pkg install proot-distro
+proot-distro install ubuntu
+proot-distro login ubuntu
+# inside ubuntu: install clang + blood, then install/run p5d
+```
+
+The code uses `std.sys.temp_dir()` and relative/plugin-root paths (no hardcoded `/tmp`/`/usr/share`), and `install.sh` detects Termux to warn about the proot-distro requirement.
+
 ## Usage
 
 ```sh
