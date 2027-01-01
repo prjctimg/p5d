@@ -8,7 +8,8 @@
 </p>
 
 A friendly, editor-agnostic dev server and debugger daemon for
-[p5.js sketchspaces](https://prjctimg.me/blg/) with a tiny footprint.
+[p5.js sketchspaces](https://prjctimg.me/blg/on-keeping-a-sketchbook) with a
+tiny footprint.
 
 ## Backstory (rant,you don't need to read this)
 
@@ -21,9 +22,8 @@ friendly to install, a standalone binary would remedy this.
 Initially written in Rust (which is better than Blood btw), and then ported by
 agents to Blood.
 
-The built binary for `p5d` weighs ~776 KB (aarch64-linux, v0.2.0 release) and
-uses ~2.0 MB RSS while serving. That's ~11.7x smaller on disk than the last
-Rust release (v0.1.5, 8.85 MB) and ~4.3x less memory (8.6 MB RSS).
+The built binary for `p5d` weighs ~776 KB and uses ~2.0 MB RSS while serving.
+That's 4.3x less memory than the Rust version!
 
 Then I thought it would be nice to just make the program also handle all the
 stuff needed to manage sketchspaces, such that the other editors would simply
@@ -36,7 +36,7 @@ integrate with it for example, [p5.nvim](https://github.com/prjctimg/p5.nvim).
 
 > [!note]
 >
-> Support for other editor plugins for `p5.js` is the long term goal.
+> Support for other editor plugins is the long term goal.
 >
 > Hoping to see other community integrations. If you work on something, reach
 > out to me on Discord and we'll have it enlisted here for others to find it
