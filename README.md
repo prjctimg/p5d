@@ -25,6 +25,8 @@ agents to Blood.
 The built binary for `p5d` weighs ~776 KB and uses ~2.0 MB RSS while serving.
 That's 4.3x less memory than the Rust version!
 
+![](footprint.png)
+
 Then I thought it would be nice to just make the program also handle all the
 stuff needed to manage sketchspaces, such that the other editors would simply
 consume the binary rather than reinventing the wheel. That way, all the
