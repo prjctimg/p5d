@@ -7,8 +7,52 @@
 <blockquote>p5d running on the left with the preview in <a href='https://terminal-browser.com'>terminal-browser</a></blockquote>
 </p>
 
-A friendly, editor-agnostic dev server and debugger daemon for p5.js
-sketchspaces.
+A friendly, editor-agnostic dev server and debugger daemon for
+[p5.js sketchspaces](https://prjctimg.me/blg/) with a tiny footprint.
+
+## Backstory (rant,you don't need to read this)
+
+Before it manifested as a standalone daemon, `p5d` was a (dirty) Python script
+that I used in earlier versions of `p5.nvim` for the reload server. It was great
+as a proof of concept, but it still had the overhead of a Python runtime and
+modules had to be installed that the script relied on. Too messy and not
+friendly to install, a standalone binary would remedy this.
+
+Initially written in Rust (which is better than Blood btw), and then ported by
+agents to Blood.
+
+The built binary for `p5d` weighs ~776 KB (aarch64-linux, v0.2.0 release) and
+uses ~2.0 MB RSS while serving. That's ~11.7x smaller on disk than the last
+Rust release (v0.1.5, 8.85 MB) and ~4.3x less memory (8.6 MB RSS).
+
+Then I thought it would be nice to just make the program also handle all the
+stuff needed to manage sketchspaces, such that the other editors would simply
+consume the binary rather than reinventing the wheel. That way, all the
+improvements would be available to other editors ensuring a friendly experience
+throughout.
+
+`p5d` has no editor-specific logic. Any client with access to the shell can
+integrate with it for example, [p5.nvim](https://github.com/prjctimg/p5.nvim).
+
+> [!note]
+>
+> Support for other editor plugins for `p5.js` is the long term goal.
+>
+> Hoping to see other community integrations. If you work on something, reach
+> out to me on Discord and we'll have it enlisted here for others to find it
+> too!
+
+My setup is terminal-centric, I use `terminal-browser` (in Ghostty) for
+previewing my sketches or Tern and edit in `nvim` which allows me to sync the
+changes back to my sketchbook. All of this without leaving the terminal.
+
+This isn't saying my way of doing things is the best, but it makes sense when
+you pair this with a [sketchbook](https://github.com/prjctimg/sketchbook) and
+`p5.nvim`.
+
+The allure of zero context switching being the motivation for all of this.
+
+## Getting started
 
 `p5d` reloads the preview when a watched file (such as the `sketch.js`) is
 changed. All browser logs are streamed back to `stdout` allowing the user to see
@@ -19,9 +63,7 @@ When ran inside an existing sketchspace (a directory containing `p5.json` or
 `sketch.js`), `p5d` ensures the usual support files (types, tsconfig, asset
 loader) are present.
 
-## Install
-
-The easiest way is to use the pipe to shell script:
+The easiest way to install `p5d` is to use the pipe to shell script:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/prjctimg/p5d/main/install.sh | bash
@@ -30,24 +72,9 @@ curl -fsSL https://raw.githubusercontent.com/prjctimg/p5d/main/install.sh | bash
 Or grab a release archive from GitHub Releases and place `p5d` on your `PATH`.
 
 ```sh
+# requires blood 0.0.24+ and clang 16+, binary at ./p5d
 blood build --release -o p5d
-# binary at ./p5d
 ```
-
-Requires [Blood](https://blood-lang.org) 0.0.24+ and Clang 16+.
-
-### Termux
-
-Termux runs on Android/bionic (not glibc). The `aarch64-linux` / `aarch64-termux` release builds are glibc aarch64 binaries, so they run on Termux **inside a proot glibc distro** (not directly on the Termux host):
-
-```sh
-pkg install proot-distro
-proot-distro install ubuntu
-proot-distro login ubuntu
-# inside ubuntu: install clang + blood, then install/run p5d
-```
-
-The code uses `std.sys.temp_dir()` and relative/plugin-root paths (no hardcoded `/tmp`/`/usr/share`), and `install.sh` detects Termux to warn about the proot-distro requirement.
 
 ## Usage
 
@@ -62,6 +89,8 @@ Commands:
   `sketch.js`, `tsconfig.json`, and type definitions)
 
 ### Options
+
+The `lr` prefix means live-reload.
 
 - `[port]` - server port (default: `8000`)
 - `--dir, --watch-dir <path>` - sketch directory to serve (default: current
@@ -139,22 +168,11 @@ curl http://127.0.0.1:8000/api/health
 - `/api/cdp/network` - clear captured network entries
 - `/api/cdp/connect` - disconnect CDP
 
-## Editor integrations
+## Contributing
 
-`p5d` has no editor-specific logic. Any client with access to the shell can
-integrate with it.
+All contributions are welcome!
 
-See [p5.nvim](https://github.com/prjctimg/p5.nvim) to see `p5d` in action.
-
-> [!note]
->
-> Support for other editor plugins for `p5.js` is the long term goal, reducing
-> the loc to maintain since the basic features are included in the daemon by
-> default.
->
-> Hoping to see other community integrations with Emacs, Vim, Helix,
-> `flow-control`,
-> [VSCode](https://marketplace.visualstudio.com/items?itemName=samplavigne.p5-vscode).
+Read [CONTRIBUTING](./CONTRIBUTING.md) for more details.
 
 ## License
 
