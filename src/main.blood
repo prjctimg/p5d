@@ -1876,7 +1876,25 @@ fn find_plugin_root() -> str needs { std.sys.Env, std.sys.Fs } {
             if file_exists(path_join(share.clone(), "assets/types/p5.d.ts")) { return share }
         }
     }
-    // 3) relative "." fallback
+    // 3) standard user installation layout used by the p5.nvim installer
+    let home = match std.sys.Env.var_non_empty("HOME") {
+        .Some(v) => v,
+        .None => "",
+    }
+    if home.len() > 0 {
+        let roots: Vec<str> = [
+            path_join(path_join(path_join(home.clone(), ".local"), "share"), "p5d"),
+            path_join(home.clone(), ".p5d"),
+        ]
+        let i: u64 = 0
+        while i < roots.len() {
+            if file_exists(path_join(roots[i].clone(), "assets/types/p5.d.ts")) {
+                return roots[i].clone()
+            }
+            i += 1
+        }
+    }
+    // 4) relative "." fallback
     if file_exists("assets/types/p5.d.ts") { return ".".clone() }
     cwd
 }
